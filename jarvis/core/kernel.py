@@ -881,19 +881,30 @@ class AgentKernel:
     ):
         """Schedules PostgreSQL persistence and background fact extraction off the critical path."""
         try:
-            from jarvis.core.memory import memory_manager
+            from jarvis.core.memory import (
+                FACT_EXTRACTION_MODEL,
+                is_error_or_garbled_turn,
+                memory_manager,
+                should_extract_facts,
+            )
 
             def _bg_save():
+                effective_trivial = bool(is_trivial) or is_error_or_garbled_turn(raw_input, reply_text)
                 memory_manager.log_interaction(
                     user_input=raw_input,
                     assistant_reply=reply_text,
                     intent_detected=intent_label,
                     latency_ms=latency_ms,
                     channel=channel,
-                    is_trivial=is_trivial,
+                    is_trivial=effective_trivial,
                 )
-                if not is_trivial:
-                    memory_manager.extract_and_store_facts_sync(raw_input, reply_text, model_name=self.model_name)
+                if not effective_trivial and should_extract_facts(raw_input, reply_text, intent_label=intent_label):
+                    memory_manager.extract_and_store_facts_sync(
+                        raw_input,
+                        reply_text,
+                        model_name=FACT_EXTRACTION_MODEL,
+                        intent_label=intent_label,
+                    )
 
             asyncio.get_running_loop().run_in_executor(None, _bg_save)
         except Exception as e:

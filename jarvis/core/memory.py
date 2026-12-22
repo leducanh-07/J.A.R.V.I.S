@@ -13,6 +13,7 @@ import re
 import json
 import sqlite3
 import logging
+from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime
 from typing import List, Dict, Optional, Any, Tuple
@@ -49,6 +50,181 @@ TRIVIAL_COMMAND_TOOLS = {
     "control_media",
 }
 
+FACT_EXTRACTION_MODEL = "qwen2.5:7b"
+FACT_CONFIDENCE_THRESHOLD = 0.85
+
+# Whole-word error/timeout/failure reply markers (marked is_trivial=True & skipped for fact extraction)
+_ERROR_REPLY_RE = re.compile(
+    r"\b(?:"
+    r"timeout|timed\s+out|traceback|error\s+occurred"
+    r"|encountered\s+(?:an\s+error|a\s+brief\s+internal\s+operational\s+hiccup)"
+    r"|operational\s+hiccup|internal_error|unable\s+to\s+complete"
+    r"|i\s+could\s+not|cannot\s+complete|failed\s+to\s+execute"
+    r"|unintelligible|could\s+not\s+understand"
+    r"|gpu\s+is\s+currently\s+saturated|insufficient\s+vram"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Explicit STT noise / garbled transcript markers
+_GARBLED_STT_MARKER_RE = re.compile(
+    r"\[(?:inaudible|unintelligible|silence|music|noise|applause|blank_audio)\]|<unk>|\bunintelligible\b|\binaudible\b",
+    re.IGNORECASE,
+)
+
+_STT_FILLER_WORDS = {
+    "uh", "um", "erm", "ah", "eh", "hmm", "hm", "huh", "oh", "ok", "okay",
+    "yeah", "yep", "yes", "no", "nope", "well", "wait", "just", "maybe",
+    "something", "stuff", "thing", "hey", "hi", "hello", "jarvis", "sir",
+    "please", "thanks", "thank", "you", "sorry", "alright", "right", "sure",
+    "test", "testing", "ờ", "ừ", "à", "ủa", "hả", "dạ", "vâng", "thôi",
+}
+
+_URL_RE = re.compile(
+    r"(?:https?|ftp|file)://\S+|\bwww\.\S+|\b[a-z0-9-]+\.(?:com|org|net|edu|vn|io|dev|gov|ai|co)/\S+",
+    re.IGNORECASE,
+)
+
+# Leading imperative OS/tool commands (English + Vietnamese), whole-word matched
+_LEADING_COMMAND_RE = re.compile(
+    r"^(?:(?:hey\s+|hi\s+|okay\s+|ok\s+|này\s+|ơi\s+)?jarvis[,\s]+)?"
+    r"(?:please\s+|can\s+you\s+|could\s+you\s+|hãy\s+)?"
+    r"(?:"
+    r"(?:open|close|launch|start|quit|exit|kill|mute|unmute|restart|shutdown|shut\s+down|reboot|lock"
+    r"|pause|resume|play|skip|snap|maximize|minimize|focus|restore|click|press|tap|type|enter|input"
+    r"|search|find|scroll|screenshot|capture|flush|rollback|inspect|list|show|check|run|execute"
+    r"|install|uninstall|download|upload|delete|remove|clean|purge|clear|visit|navigate|browse"
+    r"|set\s+(?:the\s+)?(?:master\s+)?volume|turn\s+(?:up|down)|increase\s+volume|decrease\s+volume"
+    r"|go\s+(?:to|back|forward)|next\s+(?:song|track|page)|previous\s+(?:song|track|page))\b"
+    r"|(?:mở|đóng|bật|tắt|thoát|chia\s+đôi|chia\s+màn\s+hình|phóng\s+to|thu\s+nhỏ|chuyển\s+bài"
+    r"|tạm\s+dừng|tiếp\s+tục|tăng\s+âm\s+lượng|giảm\s+âm\s+lượng|tắt\s+tiếng|bật\s+tiếng"
+    r"|khóa\s+máy|chụp\s+màn\s+hình|kiểm\s+tra\s+màn\s+hình|bấm|ấn|nhấn|gõ|tìm\s+kiếm|tra\s+cứu"
+    r"|chạy|cài\s+đặt|xóa|dọn)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Unambiguous OS/tool action phrases anywhere in utterance (whole-word)
+_EMBEDDED_OS_COMMAND_RE = re.compile(
+    r"\b(?:"
+    r"shut\s+down|shutdown|reboot|flush\s+dns|rollback\s+snapshot"
+    r"|lock\s+(?:workstation|pc|screen|the\s+pc|the\s+workstation)"
+    r"|volume\s+(?:up|down|to\s+\d{1,3}%?)"
+    r"|mute\s+(?:volume|audio|sound|mic|microphone)"
+    r"|restart\s+(?:pc|computer|workstation|windows|service)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Pure question / recall utterances (including those omitting a trailing '?')
+_PURE_QUESTION_RE = re.compile(
+    r"^(?:(?:hey\s+|hi\s+|okay\s+|ok\s+)?jarvis[,\s]+)?"
+    r"(?:"
+    r"(?:what|what's|whats|who|who's|whos|where|where's|wheres|when|when's|whens|why|how|which"
+    r"|can\s+you|could\s+you|would\s+you|will\s+you|do\s+you|did\s+you|are\s+you|is\s+there|are\s+there|have\s+you"
+    r"|tell\s+me\s+(?:about|what|how|why|when|where|if))\b"
+    r"|(?:bạn\s+có|bạn\s+nhớ|cho\s+tôi\s+biết|nhắc\s+lại|tại\s+sao|vì\s+sao|làm\s+sao"
+    r"|như\s+thế\s+nào|mấy\s+giờ|hôm\s+nay\s+là|ai\s+là|cái\s+gì)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_RECALL_QUERY_RE = re.compile(
+    r"\b(?:what\s+do\s+you\s+remember|do\s+you\s+remember|bạn\s+nhớ\s+gì|cho\s+tôi\s+biết\s+lại|nhắc\s+lại)\b",
+    re.IGNORECASE,
+)
+
+# Prevent saving speculative or uncompleted action claims as durable facts
+_SPECULATIVE_OR_UNCOMPLETED_RE = re.compile(
+    r"\b(?:"
+    r"tried\s+to|attempted\s+to|failed\s+to|could\s+not|unable\s+to|asked\s+to|asked\s+about"
+    r"|requested\s+to|probably|maybe|might\s+be|may\s+have|seems\s+to|appears\s+to|unsure|possibly"
+    r"|did\s+not\s+complete|uncompleted|timed\s+out|timeout"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_garbled_stt(user_input: str) -> bool:
+    """Detects garbled, unintelligible, symbol-noise, stuttered, or pure-filler STT transcripts."""
+    utterance = (user_input or "").strip()
+    if not utterance:
+        return True
+    if _GARBLED_STT_MARKER_RE.search(utterance):
+        return True
+    if re.search(r"\btraceback\b", utterance, re.IGNORECASE):
+        return True
+
+    non_space = re.sub(r"\s+", "", utterance)
+    alpha_chars = sum(1 for ch in non_space if ch.isalpha())
+    if len(non_space) >= 4 and (alpha_chars / len(non_space)) < 0.45:
+        return True
+    if alpha_chars < 2:
+        return True
+
+    tokens = [t.lower() for t in re.findall(r"[^\W\d_]+", utterance, flags=re.UNICODE)]
+    if not tokens:
+        return True
+
+    if len(tokens) >= 3 and (len(set(tokens)) / len(tokens)) < 0.45:
+        return True
+
+    if len(tokens) >= 2:
+        meaningful = [t for t in tokens if t not in _STT_FILLER_WORDS and len(t) >= 2]
+        if len(meaningful) == 0:
+            return True
+
+    return False
+
+
+def is_ambiguous_or_short_stt(user_input: str) -> bool:
+    """Checks whether an utterance is too short, fragmented, or ambiguous for durable fact extraction."""
+    utterance = (user_input or "").strip()
+    if is_garbled_stt(utterance):
+        return True
+    if len(utterance.split()) < 4 or len(utterance) < 20:
+        return True
+    if "..." in utterance or "…" in utterance:
+        return True
+    tokens = [t.lower() for t in re.findall(r"[^\W\d_]+", utterance, flags=re.UNICODE)]
+    meaningful = [t for t in tokens if t not in _STT_FILLER_WORDS and len(t) >= 2]
+    if len(meaningful) < 3:
+        return True
+    return False
+
+
+def is_error_or_garbled_turn(user_input: str, assistant_reply: str = "") -> bool:
+    """Returns True when a turn failed (error/timeout) or contains garbled/unintelligible STT."""
+    if is_garbled_stt(user_input):
+        return True
+    if assistant_reply and _ERROR_REPLY_RE.search(assistant_reply):
+        return True
+    return False
+
+
+def should_extract_facts(user_input: str, assistant_reply: str = "", intent_label: str = "CHAT") -> bool:
+    """Strict pre-filter gating background semantic fact extraction."""
+    if intent_label and intent_label.upper().startswith("COMMAND:"):
+        return False
+    utterance = (user_input or "").strip()
+    if not utterance:
+        return False
+    if utterance.startswith("/"):
+        return False
+    if is_error_or_garbled_turn(utterance, assistant_reply):
+        return False
+    if is_ambiguous_or_short_stt(utterance):
+        return False
+    if "?" in utterance or "？" in utterance:
+        return False
+    if _URL_RE.search(utterance):
+        return False
+    if _LEADING_COMMAND_RE.search(utterance) or _EMBEDDED_OS_COMMAND_RE.search(utterance):
+        return False
+    if _PURE_QUESTION_RE.search(utterance) or _RECALL_QUERY_RE.search(utterance):
+        return False
+    return True
+
 
 def _load_env_config() -> Dict[str, str]:
     """Loads database and model configuration from .env merged with process env."""
@@ -72,8 +248,15 @@ def _load_env_config() -> Dict[str, str]:
     return cfg
 
 
-def is_trivial_turn(user_input: str, tool_executed: Optional[str], tool_args: Optional[Dict[str, Any]] = None) -> bool:
-    """Determines whether a turn is a routine OS command rather than memorable dialogue."""
+def is_trivial_turn(
+    user_input: str,
+    tool_executed: Optional[str],
+    tool_args: Optional[Dict[str, Any]] = None,
+    assistant_reply: str = "",
+) -> bool:
+    """Determines whether a turn is a routine OS command or error/garbled turn rather than memorable dialogue."""
+    if is_error_or_garbled_turn(user_input, assistant_reply):
+        return True
     if not tool_executed:
         return len(user_input.strip().split()) <= 1 and user_input.lower().strip() in {"ok", "okay", "thanks", "thank you", "hi", "hello"}
     if tool_executed in TRIVIAL_COMMAND_TOOLS:
@@ -93,7 +276,7 @@ def is_trivial_turn(user_input: str, tool_executed: Optional[str], tool_args: Op
 class MemoryManager:
     """Manages PostgreSQL 18 (+ pgvector) semantic memory with automatic SQLite fallback."""
 
-    def __init__(self, db_path: Path = DB_PATH):
+    def __init__(self, db_path: Path = DB_PATH, enable_postgres: bool = True):
         self.db_path = db_path
         self.env = _load_env_config()
         self.embed_model = self.env.get("EMBED_MODEL") or "bge-m3"
@@ -101,7 +284,7 @@ class MemoryManager:
         self.has_pgvector = False
 
         self._init_sqlite()
-        if HAS_PSYCOPG2:
+        if enable_postgres and HAS_PSYCOPG2:
             self._init_postgres()
 
         if self.use_postgres:
@@ -137,11 +320,16 @@ class MemoryManager:
     # ------------------------------------------------------------------
     # SQLite Fallback Layer
     # ------------------------------------------------------------------
-    def _get_sqlite_conn(self) -> sqlite3.Connection:
+    @contextmanager
+    def _get_sqlite_conn(self):
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_sqlite(self):
         with self._get_sqlite_conn() as conn:
@@ -613,6 +801,73 @@ class MemoryManager:
             logger.debug(f"Could not load SQLite top memories: {e}")
             return []
 
+    def list_memories(self, limit: int = 30) -> List[Dict[str, str]]:
+        """Lists stored semantic memories ordered by key (PostgreSQL with SQLite fallback)."""
+        safe_limit = max(1, min(int(limit), 100))
+        if self.use_postgres:
+            try:
+                with self._get_pg_conn() as conn:
+                    cur = conn.cursor()
+                    cur.execute(
+                        """
+                        SELECT category, memory_key, memory_text
+                        FROM user_memories
+                        ORDER BY memory_key ASC
+                        LIMIT %s;
+                        """,
+                        (safe_limit,),
+                    )
+                    return [{"category": r[0], "key": r[1], "content": r[2]} for r in cur.fetchall()]
+            except Exception as e:
+                logger.error(f"PostgreSQL list_memories failed: {e}")
+
+        try:
+            with self._get_sqlite_conn() as conn:
+                rows = conn.execute(
+                    "SELECT category, key, content FROM user_memories ORDER BY key ASC LIMIT ?;",
+                    (safe_limit,),
+                ).fetchall()
+                return [{"category": r["category"], "key": r["key"], "content": r["content"]} for r in rows]
+        except Exception as e:
+            logger.error(f"SQLite list_memories failed: {e}")
+            return []
+
+    def delete_memory(self, memory_key: str) -> bool:
+        """Deletes a semantic memory by key from PostgreSQL and/or SQLite fallback."""
+        raw_key = (memory_key or "").strip()
+        if not raw_key:
+            return False
+        norm_key = re.sub(r"[^a-z0-9_]+", "_", raw_key.lower()).strip("_")
+        candidate_keys = [raw_key] + ([norm_key] if norm_key and norm_key != raw_key else [])
+
+        sqlite_deleted = False
+        try:
+            with self._get_sqlite_conn() as conn:
+                for k in candidate_keys:
+                    cur = conn.execute("DELETE FROM user_memories WHERE key = ?;", (k,))
+                    if cur.rowcount > 0:
+                        sqlite_deleted = True
+                conn.commit()
+        except Exception as e:
+            logger.debug(f"SQLite delete_memory note: {e}")
+
+        if not self.use_postgres:
+            return sqlite_deleted
+
+        try:
+            with self._get_pg_conn() as conn:
+                cur = conn.cursor()
+                pg_deleted = False
+                for k in candidate_keys:
+                    cur.execute("DELETE FROM user_memories WHERE memory_key = %s;", (k,))
+                    if cur.rowcount > 0:
+                        pg_deleted = True
+                conn.commit()
+                return pg_deleted or sqlite_deleted
+        except Exception as e:
+            logger.error(f"PostgreSQL delete_memory failed: {e}")
+            return sqlite_deleted
+
     def log_interaction(
         self,
         user_input: str,
@@ -771,29 +1026,37 @@ class MemoryManager:
 
         return "\n\n".join(sections)
 
-    def extract_and_store_facts_sync(self, user_input: str, assistant_reply: str, model_name: str = "jarvis:latest") -> int:
+    def extract_and_store_facts_sync(
+        self,
+        user_input: str,
+        assistant_reply: str,
+        model_name: str = FACT_EXTRACTION_MODEL,
+        intent_label: str = "CHAT",
+    ) -> int:
         """
         Extracts durable personal facts, preferences, projects, or corrections from a dialogue turn.
         Deduplicates against existing semantic memories to avoid near-duplicate keys.
+        Uses neutral qwen2.5:7b requiring confidence >= 0.85 and verbatim evidence_quote grounding.
         Intended to run in a background thread/executor so user response latency is unaffected.
         """
-        if len(user_input.strip().split()) < 4:
-            return 0
-        # Skip fact extraction on pure recall/question turns about already-stored info
-        low_in = user_input.lower().strip()
-        if any(q in low_in for q in ["bạn nhớ gì", "cho tôi biết lại", "nhắc lại", "what do you remember", "do you remember"]):
+        utterance = (user_input or "").strip()
+        if not should_extract_facts(utterance, assistant_reply, intent_label=intent_label):
             return 0
 
-        existing_memories = self.recall_memories(user_input, limit=5)
+        existing_memories = self.recall_memories(utterance, limit=5)
         existing_block = "\n".join(f"- {m['key']}: {m['content']}" for m in existing_memories) if existing_memories else "(none)"
 
         prompt = (
-            "Extract ONLY genuinely NEW or UPDATED personal facts, preferences, habits, projects, or explicit corrections about Sir from this exchange.\n"
-            "Do NOT duplicate facts already listed under EXISTING MEMORIES below. Do NOT extract questions, greetings, or commands.\n"
-            'Return JSON ONLY: {"facts": [{"category": "preference|lifestyle|coding|academic|schedule|general", "key": "short_snake_case", "content": "Concise English sentence starting with Sir..."}]}\n'
-            'If nothing genuinely new was stated, return {"facts": []}.\n\n'
+            "Extract ONLY genuinely NEW or UPDATED personal facts, preferences, habits, projects, or explicit corrections stated directly by Sir.\n"
+            "Do NOT duplicate facts already listed under EXISTING MEMORIES below.\n"
+            "Do NOT extract questions, greetings, OS/tool commands, URLs, error/timeout turns, or guess uncompleted/attempted actions.\n"
+            "Every extracted fact MUST include a numeric confidence (0.0 to 1.0) and an evidence_quote copied VERBATIM from 'Sir said'.\n"
+            'Return JSON ONLY: {"facts": [{"category": "preference|lifestyle|coding|academic|schedule|general", '
+            '"key": "short_snake_case", "content": "Concise English sentence starting with Sir...", '
+            '"confidence": 0.95, "evidence_quote": "exact verbatim substring from Sir said"}]}\n'
+            'If nothing genuinely new and explicitly stated was found, return {"facts": []}.\n\n'
             f"EXISTING MEMORIES:\n{existing_block}\n\n"
-            f"Sir said: {user_input}\n"
+            f"Sir said: {utterance}\n"
             f"J.A.R.V.I.S. replied: {assistant_reply}"
         )
         try:
@@ -808,19 +1071,42 @@ class MemoryManager:
                 priority=PRIORITY_BACKGROUND,
                 timeout=25.0,
             )
-            raw = (resp.message.content or "").strip()
+            msg = resp.get("message") if isinstance(resp, dict) else getattr(resp, "message", None)
+            raw = ((msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", "")) or "").strip()
             data = json.loads(raw)
             facts = data.get("facts", [])
+            if not isinstance(facts, list):
+                return 0
+
+            norm_utterance = re.sub(r"\s+", " ", utterance).casefold()
             saved = 0
             for item in facts[:3]:
+                if not isinstance(item, dict):
+                    continue
                 cat = item.get("category", "general")
                 if cat not in {"preference", "lifestyle", "coding", "academic", "schedule", "general"}:
                     cat = "general"
                 key = (item.get("key") or "").strip()
                 content = (item.get("content") or "").strip()
-                if key and content and len(content) >= 8:
-                    if self.save_memory(cat, key, content):
-                        saved += 1
+                quote = (item.get("evidence_quote") or "").strip()
+                raw_conf = item.get("confidence")
+                if isinstance(raw_conf, bool) or raw_conf is None:
+                    continue
+                try:
+                    confidence = float(raw_conf)
+                except (TypeError, ValueError):
+                    continue
+                if confidence < FACT_CONFIDENCE_THRESHOLD or confidence > 1.0:
+                    continue
+                if not key or not content or len(content) < 8:
+                    continue
+                if _SPECULATIVE_OR_UNCOMPLETED_RE.search(content):
+                    continue
+                norm_quote = re.sub(r"\s+", " ", quote).casefold()
+                if len(norm_quote) < 5 or norm_quote not in norm_utterance:
+                    continue
+                if self.save_memory(cat, key, content):
+                    saved += 1
             return saved
         except Exception as e:
             logger.debug(f"Background fact extraction skipped: {e}")
@@ -856,3 +1142,4 @@ async def handle_recall_memory(params: MemoryRecallSchema) -> str:
     for m in memories:
         lines.append(f"• [{m['category'].upper()}] {m['content']}")
     return "\n".join(lines)
+

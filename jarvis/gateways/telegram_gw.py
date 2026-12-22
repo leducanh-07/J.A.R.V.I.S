@@ -403,6 +403,39 @@ class TelegramGateway:
                 await self.send_message("\n".join(lines), chat_id=chat_id)
             return
 
+        if lower_cmd == "/memories" or lower_cmd.startswith("/memories "):
+            from jarvis.core.memory import memory_manager
+            parts = text.split(maxsplit=1)
+            limit = 30
+            if len(parts) == 2 and parts[1].strip().isdigit():
+                limit = max(1, min(int(parts[1].strip()), 100))
+            memories = memory_manager.list_memories(limit=limit)
+            if not memories:
+                reply = "There are no stored memories, sir."
+            else:
+                lines = [f"Stored memories ({len(memories)}), sir:"]
+                for m in memories:
+                    cat = m.get("category", "general")
+                    clean_content = sanitize_user_reply(str(m.get("content", "")), allow_links=False)
+                    lines.append(f"- [{cat}] {m['key']}: {clean_content}")
+                reply = "\n".join(lines)[:4000]
+            await self.send_message(reply, chat_id=chat_id)
+            return
+
+        if lower_cmd == "/forget" or lower_cmd.startswith("/forget "):
+            from jarvis.core.memory import memory_manager
+            parts = text.split(maxsplit=1)
+            key = parts[1].strip() if len(parts) == 2 else ""
+            if not key:
+                await self.send_message("Usage: /forget <key>, sir.", chat_id=chat_id)
+            else:
+                deleted = memory_manager.delete_memory(key)
+                if deleted:
+                    await self.send_message(f"Deleted memory '{key}', sir.", chat_id=chat_id)
+                else:
+                    await self.send_message(f"No stored memory found for key '{key}', sir.", chat_id=chat_id)
+            return
+
         if lower_cmd == "/reset":
             self.kernel.reset_session()
             await self.send_message("Session memory reset, sir. Standing by for your command.", chat_id=chat_id)
