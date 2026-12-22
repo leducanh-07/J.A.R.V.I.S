@@ -1,0 +1,94 @@
+# ==========================================
+# 1. Python Virtual Environments & Bytecode
+# ==========================================
+venv/
+.venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.coverage
+
+# ==========================================
+# 2. Secrets, API Keys & Local Credentials
+# ==========================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.secret
+secrets.json
+credentials*.json
+
+# ==========================================
+# 3. Runtime Data, Databases, Snapshots & Logs
+# ==========================================
+logs/
+docs/
+*.log
+*.jsonl
+temp/
+cache/
+data/
+apps_cache.json
+*.db
+*.sqlite
+*.sqlite3
+*.bak
+*.reg
+
+# ==========================================
+# 4. Native C# (.NET 9) & Compiled Binaries
+# ==========================================
+native/**/bin/
+native/**/obj/
+bin/
+obj/
+*.exe
+*.dll
+*.pdb
+*.user
+*.suo
+scripts/pgvector_pg18/
+
+# ==========================================
+# 5. Media, Screenshots & Temp Exports
+# ==========================================
+temp_raw.wav
+temp_voice.mp3
+screenshot.png
+*.png
+*.jpg
+*.jpeg
+*.wav
+*.mp3
+*.mp4
+jarvis_project_summary*.txt
+jarvis_full_codebase.txt
+
+# ==========================================
+# 6. Large AI Models & External Clones
+# ==========================================
+ShowUI/
+models/*
+!models/.gitkeep
+OllamaModels/
+*.safetensors
+*.bin
+*.pth
+*.onnx
+*.gguf
+
+# ==========================================
+# 7. IDE & OS Metadata
+# ==========================================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

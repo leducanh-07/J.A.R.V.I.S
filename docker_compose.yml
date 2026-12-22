@@ -1,0 +1,36 @@
+version: '3.8'
+
+services:
+  # Bộ não chạy AI offline
+  ollama:
+    image: ollama/ollama:latest
+    container_name: jarvis_brain
+    ports:
+      - "11434:11434"
+    volumes:
+      - ./config/ollama:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia  # Khai báo sử dụng GPU Nvidia để tăng tốc AI (nếu có)
+              count: all
+              capabilities: [gpu]
+
+  # Hệ thống quản lý nhà thông minh
+  homeassistant:
+    image: lscr.io/linuxserver/homeassistant:latest
+    container_name: jarvis_home
+    network_mode: host # Chế độ host để quét và nhận diện các thiết bị thông minh trong mạng LAN nhanh nhất
+    volumes:
+      - ./config/homeassistant:/config
+    restart: unless-stopped
+
+  # Cơ sở dữ liệu lưu trữ tri thức cá nhân
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: jarvis_knowledge
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data/vector_db:/chroma/chroma
