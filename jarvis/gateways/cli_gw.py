@@ -57,6 +57,34 @@ async def handle_cli_command(
         )
         return {"action": "help", "text": help_txt}
 
+    if low.startswith("/dryrun"):
+        text = raw[len("/dryrun"):].strip()
+        if not text:
+            return {"action":"dryrun", "text":"Usage: /dryrun <text>"}
+        try:
+            from jarvis.core.kernel import _try_fast_path_dispatch
+            route = _try_fast_path_dispatch(text)
+        except Exception:
+            route = None
+        return {"action":"dryrun", "text":f"Would route to {'Fast-Path' if route else 'LLM'}{': ' + str(route) if route else ''}."}
+    if low == "/memories":
+        store = getattr(kernel, "memory", None) or getattr(kernel, "memory_manager", None)
+        try:
+            rows = store.list_memories() if hasattr(store, "list_memories") else store.search_memory("", limit=50)
+            return {"action":"memories", "text":"\n".join(str(x) for x in rows) or "No stored memories."}
+        except Exception:
+            return {"action":"memories", "text":"Memory listing is unavailable."}
+    if low.startswith("/forget"):
+        key = raw[len("/forget"):].strip()
+        store = getattr(kernel, "memory", None) or getattr(kernel, "memory_manager", None)
+        if not key:
+            return {"action":"forget", "text":"Usage: /forget <key>"}
+        try:
+            ok = store.delete_memory(key) if hasattr(store, "delete_memory") else False
+            return {"action":"forget", "text":"Memory deleted." if ok else "Memory key not found or deletion unavailable."}
+        except Exception:
+            return {"action":"forget", "text":"Memory deletion is unavailable."}
+
     if low == "/reset":
         kernel.reset_session()
         return {"action": "reset", "text": "Session memory reset, sir."}
@@ -244,20 +272,16 @@ async def run_cli_gateway(kernel: AgentKernel, stop_event: Optional[asyncio.Even
                 break
 
             header_printed = False
-            sidecar.update_hud(state="THINKING", text="Processing your chat instruction, sir...")
+            
 
             def _on_status(msg: str):
-                print(f"[J.A.R.V.I.S. Status]: {msg}")
-                sidecar.update_hud(state="SEARCHING", text=msg)
+                print(f"[J.A.R.V.I.S.]: {msg[:120]}")
 
             def _on_token(tok: str):
                 nonlocal header_printed
                 if not header_printed:
                     sys.stdout.write("[J.A.R.V.I.S.]: ")
                     header_printed = True
-                    sidecar.update_hud(state="SPEAKING", text=tok, append=False)
-                else:
-                    sidecar.update_hud(text=tok, append=True)
                 sys.stdout.write(tok)
                 sys.stdout.flush()
 
@@ -271,11 +295,8 @@ async def run_cli_gateway(kernel: AgentKernel, stop_event: Optional[asyncio.Even
                 print()
             elif outcome.get("text"):
                 print(f"[J.A.R.V.I.S.]: {outcome['text']}")
-                sidecar.update_hud(state="SPEAKING", text=outcome["text"][:160])
 
             res = outcome.get("result")
-            if res and getattr(res, "tool_executed", None):
-                print(f"[Tool]: {res.tool_executed}({res.tool_arguments})")
 
         except (KeyboardInterrupt, EOFError):
             print("\nExiting CLI Gateway.")
@@ -283,4 +304,4 @@ async def run_cli_gateway(kernel: AgentKernel, stop_event: Optional[asyncio.Even
         except asyncio.CancelledError:
             break
         except Exception as e:
-            print(f"[Error]: {e}")
+            print("[J.A.R.V.I.S.]: I could not complete that request, sir.")
