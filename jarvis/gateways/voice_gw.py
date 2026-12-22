@@ -185,21 +185,8 @@ async def process_voice_utterance(
         return AgentResult(text_response=cancel_msg, status="cancelled")
 
     stop_active_speech()
-    sidecar.update_hud(state="THINKING", text=f"Heard: \"{text}\"")
     pipeline = SpeechPipeline()
     spoken_sentences = 0
-    hud_started = False
-
-    def _on_status(st: str):
-        sidecar.update_hud(state="SEARCHING", text=st)
-
-    def _on_token(tok: str):
-        nonlocal hud_started
-        if not hud_started:
-            hud_started = True
-            sidecar.update_hud(state="SPEAKING", text=tok, append=False)
-        else:
-            sidecar.update_hud(text=tok, append=True)
 
     def _on_sentence(sentence: str):
         nonlocal spoken_sentences
@@ -209,9 +196,7 @@ async def process_voice_utterance(
     result = await kernel.execute(
         cleaned_cmd,
         channel="voice",
-        on_token=_on_token,
         on_sentence=_on_sentence,
-        on_status=_on_status,
     )
 
     if result.status == "awaiting_plan_approval" and result.pending_plan_id:
@@ -228,20 +213,15 @@ async def process_voice_utterance(
             if on_plan_created is not None
             else f"I heard: {text}. Say 'confirm' or reply on Telegram to execute the plan, sir."
         )
-        sidecar.update_hud(state="AWAITING CONFIRM", text=f"Heard: {text}")
         print(f"[J.A.R.V.I.S.]: {readback_msg}\n{result.text_response}\n")
         pipeline.enqueue(readback_msg)
         await loop.run_in_executor(None, lambda: pipeline.finish(timeout_sec=15.0))
-        sidecar.update_hud(state="ONLINE")
         return result
 
     print(f"[J.A.R.V.I.S.]: {result.text_response}\n")
-    if not hud_started and result.text_response:
-        sidecar.update_hud(state="SPEAKING", text=result.text_response)
     if result.text_response and spoken_sentences == 0:
         pipeline.enqueue(result.text_response)
     await loop.run_in_executor(None, lambda: pipeline.finish(timeout_sec=15.0))
-    sidecar.update_hud(state="ONLINE")
     return result
 
 
@@ -270,7 +250,6 @@ async def start_voice_gateway(
                     await asyncio.sleep(0.12)
                     continue
 
-            sidecar.update_hud(state="LISTENING", text="Listening for your command, sir...")
             text = await loop.run_in_executor(None, _capture_speech_once)
             if not text:
                 await asyncio.sleep(0.05)

@@ -14,13 +14,9 @@ namespace Jarvis.WindowsAgent;
 public sealed class PipeServer
 {
     public const string PipeName = "jarvis_ipc";
-    private readonly HudWindow _hud;
     private readonly CancellationTokenSource _cts = new();
 
-    public PipeServer(HudWindow hud)
-    {
-        _hud = hud;
-    }
+    public PipeServer() { }
 
     public void Start()
     {
@@ -140,7 +136,6 @@ public sealed class PipeServer
                 "input.type" => HandleInputType(prms),
                 "input.hotkey" => HandleInputHotkey(prms),
                 "input.get_ptt_state" => NativeInput.GetPushToTalkState(GetStr(prms, "hotkey", "ctrl+space")),
-                "hud.set_state" => HandleHudState(prms),
                 "audio.get_devices" => AudioService.GetAudioDevices(),
                 "audio.list_sessions" => AudioService.ListAppAudioSessions(),
                 "audio.set_app_volume" => AudioService.SetAppAudioVolume(GetStr(prms, "app"), GetNullableFloat(prms, "level"), GetNullableBool(prms, "mute")),
@@ -242,26 +237,6 @@ public sealed class PipeServer
                 if (item.GetString() is { } s) keys.Add(s);
         }
         return NativeInput.SendHotkey(keys);
-    }
-
-    private object HandleHudState(JsonElement prms)
-    {
-        string? state = prms.ValueKind == JsonValueKind.Object && prms.TryGetProperty("state", out var s) ? s.GetString() : null;
-        string? text = prms.ValueKind == JsonValueKind.Object && prms.TryGetProperty("text", out var t) ? t.GetString() : null;
-        bool append = GetBool(prms, "append", false);
-        bool visible = GetBool(prms, "visible", true);
-        int progressPct = GetInt(prms, "progress_pct", -1);
-        string? tasksSummary = prms.ValueKind == JsonValueKind.Object && prms.TryGetProperty("tasks_summary", out var tsProp) && tsProp.ValueKind == JsonValueKind.String
-            ? tsProp.GetString()
-            : null;
-
-        _hud.Dispatcher.Invoke(() =>
-        {
-            if (visible && !_hud.IsVisible) _hud.Show();
-            else if (!visible && _hud.IsVisible) _hud.Hide();
-        });
-        _hud.UpdateHud(state, text, append, progressPct, tasksSummary);
-        return true;
     }
 
     private static async Task<object> HandleAudioCaptureOnce(JsonElement prms)
