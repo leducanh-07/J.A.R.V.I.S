@@ -771,7 +771,7 @@ class MemoryManager:
 
         return "\n\n".join(sections)
 
-    def extract_and_store_facts_sync(self, user_input: str, assistant_reply: str, model_name: str = "jarvis:latest") -> int:
+    def extract_and_store_facts_sync(self, user_input: str, assistant_reply: str, model_name: str = "qwen2.5:7b") -> int:
         """
         Extracts durable personal facts, preferences, projects, or corrections from a dialogue turn.
         Deduplicates against existing semantic memories to avoid near-duplicate keys.
@@ -790,7 +790,7 @@ class MemoryManager:
         prompt = (
             "Extract ONLY genuinely NEW or UPDATED personal facts, preferences, habits, projects, or explicit corrections about Sir from this exchange.\n"
             "Do NOT duplicate facts already listed under EXISTING MEMORIES below. Do NOT extract questions, greetings, or commands.\n"
-            'Return JSON ONLY: {"facts": [{"category": "preference|lifestyle|coding|academic|schedule|general", "key": "short_snake_case", "content": "Concise English sentence starting with Sir..."}]}\n'
+            'Return JSON ONLY: {"facts": [{"category": "preference|lifestyle|coding|academic|schedule|general", "key": "short_snake_case", "content": "Concise English sentence starting with Sir...", "confidence": 0.0, "evidence_quote": "Exact quote"}]}\n'
             'If nothing genuinely new was stated, return {"facts": []}.\n\n'
             f"EXISTING MEMORIES:\n{existing_block}\n\n"
             f"Sir said: {user_input}\n"
@@ -818,7 +818,7 @@ class MemoryManager:
                     cat = "general"
                 key = (item.get("key") or "").strip()
                 content = (item.get("content") or "").strip()
-                if key and content and len(content) >= 8:
+                quote = (item.get("evidence_quote") or "").strip()`r`n                confidence = item.get("confidence", 0)`r`n                if key and content and len(content) >= 8 and confidence >= 0.85 and quote and quote.casefold() in utterance.casefold():
                     if self.save_memory(cat, key, content):
                         saved += 1
             return saved
