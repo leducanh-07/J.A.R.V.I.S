@@ -60,6 +60,9 @@ class AutonomousTaskEngine:
         self._active_runs: Dict[str, TaskRun] = {}
         self._pending_confirmations: Dict[str, Dict[str, Any]] = {}
 
+    def _sync_hud_tasks(self) -> None:
+        return None
+
     def get_active_summary(self) -> List[Dict[str, Any]]:
         return [
             {
@@ -96,7 +99,6 @@ class AutonomousTaskEngine:
         run.cancel_event.set()
         run.resume_event.set()
         run.status = "cancelled"
-        self._sync_hud_tasks()
         return True
 
     def cancel_all(self) -> int:
@@ -107,7 +109,6 @@ class AutonomousTaskEngine:
                 run.resume_event.set()
                 run.status = "cancelled"
                 count += 1
-        self._sync_hud_tasks()
         return count
 
     def pop_pending_confirmation(self, task_id: str) -> Optional[Dict[str, Any]]:
@@ -329,7 +330,7 @@ class AutonomousTaskEngine:
         allow_submit: bool = False,
         on_status: Optional[Callable[[str], Any]] = None,
     ) -> Dict[str, Any]:
-        """Runs a full Plan-and-Execute multi-step workflow across File + Chrome CDP + C# HUD."""
+        """Runs a full Plan-and-Execute multi-step workflow across File and Chrome CDP."""
         import uuid
         task_id = uuid.uuid4().hex[:8]
         run = TaskRun(task_id=task_id, goal=goal)
@@ -464,7 +465,6 @@ class AutonomousTaskEngine:
         finally:
             run.status = "completed" if run.status == "running" else run.status
             self._active_runs.pop(task_id, None)
-            self._sync_hud_tasks()
             try:
                 await browser_bridge.release_task_page(task_id, close_tab=False)
             except Exception:
