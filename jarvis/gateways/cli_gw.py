@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sys
 from typing import Any, Callable, Dict, Optional
 
-from jarvis.bridge.win_sidecar import sidecar
 from jarvis.core.authority_policy import authority_policy, snapshot_manager
 from jarvis.core.kernel import AgentKernel
 from jarvis.core.plan_gate import plan_gate
@@ -23,6 +23,15 @@ from jarvis.gateways.voice_gw import (
 )
 
 logger = logging.getLogger("jarvis.gateways.cli")
+
+def _clean_terminal_text(text: str, single_line: bool = False) -> str:
+    text = re.sub(r"Traceback \(most recent call last\):.*", "", str(text), flags=re.S)
+    text = re.sub(r"\[Tool:.*?\]", "", text, flags=re.I | re.S)
+    text = re.sub(r"\{[^{}]*\}", "", text)
+    text = re.sub(r"\b\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?\b|\[\d{2}:\d{2}:\d{2}\]", "", text)
+    lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
+    lines = [line for line in lines if line]
+    return (lines[0] if lines else "") if single_line else "\n".join(lines)
 
 
 async def handle_cli_command(
@@ -53,9 +62,44 @@ async def handle_cli_command(
             "  /retry [trace_id] [changes]   - Replay a previous task\n"
             "  /router [local|hybrid|status] - Switch local vs hybrid Tier-2 planner\n"
             "  /tasks                        - Show active autonomous tasks\n"
+            "  /dryrun <text>                - Preview Fast-Path or LLM routing\n"
+            "  /memories                     - List stored memories\n"
+            "  /forget <key>                 - Delete a stored memory\n"
             "  /reset                        - Reset conversation history"
         )
         return {"action": "help", "text": help_txt}
+
+    match = re.fullmatch(r"/dryrun(?:\s+(.*))?", raw, flags=re.I | re.S)
+    if match:
+        text = (match.group(1) or "").strip()
+        if not text:
+            return {"action":"dryrun", "text":"Usage: /dryrun <text>"}
+        try:
+            from jarvis.core.kernel import _try_fast_path_dispatch
+            route = _try_fast_path_dispatch(text)
+        except Exception:
+            route = None
+        return {"action":"dryrun", "text":f"This would use the {'Fast-Path' if route else 'LLM'} route."}
+    if low == "/memories":
+        from jarvis.core.memory import memory_manager
+        store = getattr(kernel, "memory_manager", None) or memory_manager
+        try:
+            rows = store.list_memories() if hasattr(store, "list_memories") else store.get_top_memories(limit=50)
+            return {"action":"memories", "text":_clean_terminal_text("\n".join(f"{x.get('key', '')}: {x.get('content', '')}" for x in rows) or "No stored memories.")}
+        except Exception:
+            return {"action":"memories", "text":"Memory listing is unavailable."}
+    match = re.fullmatch(r"/forget(?:\s+(.*))?", raw, flags=re.I | re.S)
+    if match:
+        key = (match.group(1) or "").strip()
+        from jarvis.core.memory import memory_manager
+        store = getattr(kernel, "memory_manager", None) or memory_manager
+        if not key:
+            return {"action":"forget", "text":"Usage: /forget <key>"}
+        try:
+            ok = store.delete_memory(key) if hasattr(store, "delete_memory") else False
+            return {"action":"forget", "text":"Memory deleted." if ok else "Memory key not found or deletion unavailable."}
+        except Exception:
+            return {"action":"forget", "text":"Memory deletion is unavailable."}
 
     if low == "/reset":
         kernel.reset_session()
@@ -244,21 +288,17 @@ async def run_cli_gateway(kernel: AgentKernel, stop_event: Optional[asyncio.Even
                 break
 
             header_printed = False
-            sidecar.update_hud(state="THINKING", text="Processing your chat instruction, sir...")
+            
 
             def _on_status(msg: str):
-                print(f"[J.A.R.V.I.S. Status]: {msg}")
-                sidecar.update_hud(state="SEARCHING", text=msg)
+                print(f"[J.A.R.V.I.S.]: {_clean_terminal_text(msg, single_line=True)[:120]}")
 
             def _on_token(tok: str):
                 nonlocal header_printed
                 if not header_printed:
                     sys.stdout.write("[J.A.R.V.I.S.]: ")
                     header_printed = True
-                    sidecar.update_hud(state="SPEAKING", text=tok, append=False)
-                else:
-                    sidecar.update_hud(text=tok, append=True)
-                sys.stdout.write(tok)
+                sys.stdout.write(_clean_terminal_text(tok))
                 sys.stdout.flush()
 
             outcome = await handle_cli_command(
@@ -270,12 +310,7 @@ async def run_cli_gateway(kernel: AgentKernel, stop_event: Optional[asyncio.Even
             if header_printed:
                 print()
             elif outcome.get("text"):
-                print(f"[J.A.R.V.I.S.]: {outcome['text']}")
-                sidecar.update_hud(state="SPEAKING", text=outcome["text"][:160])
-
-            res = outcome.get("result")
-            if res and getattr(res, "tool_executed", None):
-                print(f"[Tool]: {res.tool_executed}({res.tool_arguments})")
+                print(f"[J.A.R.V.I.S.]: {_clean_terminal_text(outcome['text'])}")
 
         except (KeyboardInterrupt, EOFError):
             print("\nExiting CLI Gateway.")
@@ -283,4 +318,4 @@ async def run_cli_gateway(kernel: AgentKernel, stop_event: Optional[asyncio.Even
         except asyncio.CancelledError:
             break
         except Exception as e:
-            print(f"[Error]: {e}")
+            print("[J.A.R.V.I.S.]: I could not complete that request, sir.")

@@ -7,18 +7,39 @@ import sys
 import logging
 import asyncio
 import argparse
+import re
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 # Configure paths and logging
 Path("logs").mkdir(parents=True, exist_ok=True)
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler("logs/jarvis.log", encoding="utf-8"),
-    ],
-)
+class SecretRedactionFilter(logging.Filter):
+    def filter(self, record):
+        msg = record.getMessage()
+        msg = re.sub(r"bot\d+:[A-Za-z0-9_-]+", "bot[REDACTED]", msg)
+        msg = re.sub(r"key=[^\s&'\"]+", "key=[REDACTED]", msg)
+        record.msg, record.args = msg, ()
+        return True
+
+def configure_logging(debug_logs=False):
+    Path("logs").mkdir(parents=True, exist_ok=True)
+    root = logging.getLogger()
+    for handler in root.handlers:
+        handler.close()
+    root.handlers.clear()
+    root.setLevel(logging.INFO)
+    file_handler = RotatingFileHandler("logs/jarvis.log", maxBytes=5*1024*1024, backupCount=3, encoding="utf-8")
+    handlers = [file_handler]
+    if debug_logs:
+        handlers.append(logging.StreamHandler(sys.stdout))
+    for handler in handlers:
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+        handler.addFilter(SecretRedactionFilter())
+        root.addHandler(handler)
+    for name in ("httpx", "httpcore", "urllib3", "playwright", "asyncio", "comtypes"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+configure_logging()
 logger = logging.getLogger("jarvis.main")
 
 from jarvis.core.kernel import AgentKernel
@@ -39,11 +60,10 @@ async def main(with_cli: bool = False, no_voice: bool = False):
 
     stop_event = asyncio.Event()
 
-    # 1. Start C# Windows Sidecar (UI Automation, HUD, Tray, WASAPI) if compiled
+    # Start the Windows sidecar if compiled.
     try:
-        from jarvis.bridge.win_sidecar import ensure_sidecar_running, sidecar
-        if ensure_sidecar_running():
-            sidecar.update_hud(state="ONLINE", text="Standing by for your instruction, sir.")
+        from jarvis.bridge.win_sidecar import ensure_sidecar_running
+        ensure_sidecar_running()
     except Exception:
         pass
 
@@ -100,8 +120,10 @@ async def main(with_cli: bool = False, no_voice: bool = False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="J.A.R.V.I.S. 3.x Unified Orchestrator")
     parser.add_argument("--with-cli", action="store_true", help="Enable interactive PC CLI chat shell")
+    parser.add_argument("--debug-logs", action="store_true")
     parser.add_argument("--no-voice", "--chat-only", dest="no_voice", action="store_true", help="Pause voice microphone listener (Chat-only mode)")
     cli_args, _ = parser.parse_known_args()
+    configure_logging(cli_args.debug_logs)
     try:
         asyncio.run(main(with_cli=cli_args.with_cli, no_voice=cli_args.no_voice))
     except KeyboardInterrupt:
