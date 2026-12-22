@@ -167,26 +167,6 @@ class WindowsSidecarClient:
         res = self.call("input.get_ptt_state", {"hotkey": hotkey})
         return res if isinstance(res, dict) else None
 
-    def update_hud(
-        self,
-        state: Optional[str] = None,
-        text: Optional[str] = None,
-        append: bool = False,
-        visible: bool = True,
-        progress_pct: int = -1,
-        tasks_summary: Optional[str] = None,
-    ) -> bool:
-        if not self.is_alive(cache_ttl=3.0):
-            return False
-        params: Dict[str, Any] = {"append": append, "visible": visible, "progress_pct": int(progress_pct)}
-        if state is not None:
-            params["state"] = state
-        if text is not None:
-            params["text"] = text
-        if tasks_summary is not None:
-            params["tasks_summary"] = tasks_summary
-        return bool(self.call("hud.set_state", params))
-
     def launch_chrome_cdp(self, profile_dir: str = "data\\chrome_profile", port: int = 9222) -> bool:
         res = self.call("window.launch_chrome_cdp", {"profile_dir": profile_dir, "port": int(port)})
         return bool(res) if res is not None else False

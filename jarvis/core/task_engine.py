@@ -2,7 +2,7 @@
 J.A.R.V.I.S. 2.0 Hierarchical Goal-DAG & Deterministic Workflow Engine
 Executes complex multi-step file-to-browser and cross-app missions by separating
 one-time UI discovery/calibration from fast deterministic batch execution,
-with Risk Tier governance, kill-switch cancellation, and live HUD/Telegram progress.
+    with Risk Tier governance and kill-switch cancellation.
 """
 from __future__ import annotations
 
@@ -61,23 +61,7 @@ class AutonomousTaskEngine:
         self._pending_confirmations: Dict[str, Dict[str, Any]] = {}
 
     def _sync_hud_tasks(self) -> None:
-        try:
-            from jarvis.bridge.win_sidecar import sidecar
-            if not sidecar.is_alive():
-                return
-            runs = list(self._active_runs.values())[:3]
-            if not runs:
-                sidecar.update_hud(state="ONLINE", tasks_summary="", progress_pct=-2)
-                return
-            lines = [
-                f"[{r.task_id}] {r.goal[:22]} ({r.status}: {r.completed_units}/{r.total_units})"
-                for r in runs
-            ]
-            lead = runs[0]
-            pct = int((lead.completed_units * 100) / lead.total_units) if lead.total_units > 0 else -1
-            sidecar.update_hud(state="WORKING", progress_pct=pct, tasks_summary=" | ".join(lines))
-        except Exception:
-            pass
+        return None
 
     def get_active_summary(self) -> List[Dict[str, Any]]:
         return [
@@ -98,7 +82,6 @@ class AutonomousTaskEngine:
             return False
         run.resume_event.clear()
         run.status = "paused"
-        self._sync_hud_tasks()
         return True
 
     def resume_task(self, task_id: str) -> bool:
@@ -107,7 +90,6 @@ class AutonomousTaskEngine:
             return False
         run.resume_event.set()
         run.status = "running"
-        self._sync_hud_tasks()
         return True
 
     def cancel_task(self, task_id: str) -> bool:
@@ -117,7 +99,6 @@ class AutonomousTaskEngine:
         run.cancel_event.set()
         run.resume_event.set()
         run.status = "cancelled"
-        self._sync_hud_tasks()
         return True
 
     def cancel_all(self) -> int:
@@ -128,7 +109,6 @@ class AutonomousTaskEngine:
                 run.resume_event.set()
                 run.status = "cancelled"
                 count += 1
-        self._sync_hud_tasks()
         return count
 
     def pop_pending_confirmation(self, task_id: str) -> Optional[Dict[str, Any]]:
@@ -350,7 +330,7 @@ class AutonomousTaskEngine:
         allow_submit: bool = False,
         on_status: Optional[Callable[[str], Any]] = None,
     ) -> Dict[str, Any]:
-        """Runs a full Plan-and-Execute multi-step workflow across File + Chrome CDP + C# HUD."""
+        """Runs a full Plan-and-Execute multi-step workflow across File and Chrome CDP."""
         import uuid
         task_id = uuid.uuid4().hex[:8]
         run = TaskRun(task_id=task_id, goal=goal)
@@ -485,7 +465,6 @@ class AutonomousTaskEngine:
         finally:
             run.status = "completed" if run.status == "running" else run.status
             self._active_runs.pop(task_id, None)
-            self._sync_hud_tasks()
             try:
                 await browser_bridge.release_task_page(task_id, close_tab=False)
             except Exception:

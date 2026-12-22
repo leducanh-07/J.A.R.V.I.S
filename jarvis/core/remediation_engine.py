@@ -130,8 +130,6 @@ class AutoRemediationEngine:
             if is_admin() and sidecar.is_alive(cache_ttl=2.0):
                 sidecar.purge_standby_memory()
 
-            if sidecar.is_alive(cache_ttl=2.0):
-                sidecar.update_hud(state="GAME_MODE", text=f"Game Autopilot active for {running_game}. VRAM freed.")
 
             snapshot_manager.log_audit(1, "game_autopilot_enter", running_game, "ok", f"saved_guid={self._saved_power_guid}")
             return f"Game Autopilot engaged for '{running_game}': switched to High Performance and evicted LLM from VRAM, sir."
@@ -162,8 +160,6 @@ class AutoRemediationEngine:
                     continue
             self._paused_apps.clear()
 
-            if sidecar.is_alive(cache_ttl=2.0):
-                sidecar.update_hud(state="ONLINE", text="Game session ended. Normal workstation profile restored.")
 
             snapshot_manager.log_audit(1, "game_autopilot_exit", ended_game, "ok", f"relaunched={relaunched}")
             return f"'{ended_game}' exited. Restored previous workstation Power Plan cleanly, sir."

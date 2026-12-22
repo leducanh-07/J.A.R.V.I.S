@@ -1,6 +1,6 @@
 """
 Verification Suite: C# .NET 9 WindowsAgent Sidecar <-> Python Named Pipe IPC Bridge
-Tests Ping, Win32 Window Enumeration, Windows UI Automation, NAudio WASAPI Devices, and WPF HUD updates.
+Tests Ping, Win32 Window Enumeration, Windows UI Automation, and NAudio WASAPI Devices.
 """
 import sys
 import time
@@ -57,10 +57,6 @@ def main():
     if audio_devs:
         print(f"       Sample endpoint: {audio_devs[0]}")
     assert audio_devs and len(audio_devs) > 0
-
-    hud_ok = sidecar.update_hud(state="SPEAKING", text="Hybrid C# and Python core online, sir.", visible=False)
-    assert hud_ok is True
-    print("[PASS] C# WPF HUD State Update over Named Pipe verified.")
 
     print("\nALL C# SIDECAR & PYTHON IPC INTEGRATION TESTS PASSED!")
 
