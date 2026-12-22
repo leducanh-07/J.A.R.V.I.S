@@ -64,3 +64,10 @@
 5. **General-Purpose Reversible Primitives**: Build reusable tools backed by snapshots/rollback and Level 3 confirmation instead of hardcoding one-off blocks or one-site hacks.
 6. **Non-Blocking Event Loops & Tab Isolation**: Dispatch Telegram/Voice/LLM turns via background tasks and acquire isolated tabs with `steal_focus=False` when automating Chrome.
 7. **Strict Credential & UAC Integrity**: Never bypass Windows UAC, Named Pipe ACLs, or permission boundaries; handle non-admin execution cleanly.
+8. **Clean Chat Terminal, Observability & Safe Memory Persistence**:
+   - **Distraction-Free Chat Terminal**: Keep the interactive PC terminal strictly a clean chat window (`[Sir] >` / `[J.A.R.V.I.S.]:` + concise plain-language progress). Route all technical logs exclusively to rotating `logs/jarvis.log` (`RotatingFileHandler`, `5 MB x 3`) with noisy third-party loggers (`httpx`, `httpcore`, `urllib3`, `playwright`) silenced to `WARNING` and secrets/tokens redacted.
+   - **No Silent Black-Box Tasks**: Long-running background tasks (Browser/DAG/workflows) MUST emit concise step-by-step progress/error updates to active chat channels (and Web Test Console when enabled) so Sir never has to inspect raw logs to diagnose a stall.
+   - **Verified Memory Writes Only**: Never auto-insert `user_memories` facts from OS commands, URLs, error/timeout turns, or low-confidence guesses (`confidence < 0.85`). Always preserve `/memories` and `/forget <key>` inspection controls.
+   - **No Intrusive Screen Overlays**: Keep C# Sidecar headless (WASAPI + UIA + NativeInput only); never draw always-on floating HUD popups over Sir's desktop.
+9. **Explicit Push & Public-Repo Approval Gate**:
+   - Never run `git push` to a remote repository before showing Sir the exact commit message, `.gitignore` boundary, and public `README.md` summary for explicit approval. Keep public commit messages and `README.md` focused strictly on J.A.R.V.I.S. core capabilities without exposing private workflows or personal data.
