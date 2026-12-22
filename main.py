@@ -24,6 +24,8 @@ class SecretRedactionFilter(logging.Filter):
 def configure_logging(debug_logs=False):
     Path("logs").mkdir(parents=True, exist_ok=True)
     root = logging.getLogger()
+    for handler in root.handlers:
+        handler.close()
     root.handlers.clear()
     root.setLevel(logging.INFO)
     file_handler = RotatingFileHandler("logs/jarvis.log", maxBytes=5*1024*1024, backupCount=3, encoding="utf-8")
@@ -58,9 +60,9 @@ async def main(with_cli: bool = False, no_voice: bool = False):
 
     stop_event = asyncio.Event()
 
-    # 1. Start C# Windows Sidecar (UI Automation, HUD, Tray, WASAPI) if compiled
+    # Start the Windows sidecar if compiled.
     try:
-        from jarvis.bridge.win_sidecar import ensure_sidecar_running, sidecar
+        from jarvis.bridge.win_sidecar import ensure_sidecar_running
         ensure_sidecar_running()
     except Exception:
         pass
