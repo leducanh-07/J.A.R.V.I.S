@@ -12,11 +12,14 @@ Routing:
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import logging
 import os
 import re
+import subprocess
+import sys
 from typing import Any, Dict, List, Optional, Tuple
 
 import ollama
@@ -605,6 +608,166 @@ def _parse_popup_index(raw_text: Optional[str], options: List[str]) -> Optional[
     return None
 
 
+_SAFE_AST_BLOCKED_CALLS = {
+    "open", "exec", "eval", "compile", "__import__", "input",
+    "getattr", "setattr", "delattr", "globals", "locals", "vars", "breakpoint", "exit", "quit",
+}
+
+
+def _extract_python_code_from_question(question: str) -> Optional[str]:
+    """Extracts an executable Python snippet from Vietnamese/English MCQ questions when present."""
+    if not question:
+        return None
+    q = question.replace("\r\n", "\n").replace("\r", "\n")
+
+    # 1) Explicit fenced code block
+    m_fence = re.search(r"```(?:python|py)?\s*\n([\s\S]+?)\n```", q, re.IGNORECASE)
+    if m_fence:
+        return m_fence.group(1).strip()
+
+    # 2) Inline code attached right after Vietnamese prompt (e.g. 'Đoạn mã sau in ra gì?a = [3, 1, 2]\n...')
+    normalized = re.sub(r"([?:.])\s*(?=(?:def |for |while |if |[a-zA-Z_][a-zA-Z0-9_]*\s*=|print\())", r"\1\n", q)
+    lines = normalized.splitlines()
+
+    code_lines: List[str] = []
+    in_code = False
+    code_start_re = re.compile(
+        r"^\s*(?:def\s+\w+\(|class\s+\w+|for\s+\w+\s+in\s+|while\s+|if\s+|elif\s+|else\s*:|return\b|print\(|[a-zA-Z_][a-zA-Z0-9_]*\s*=)"
+    )
+    for ln in lines:
+        stripped = ln.strip()
+        if not stripped:
+            if in_code and code_lines:
+                code_lines.append("")
+            continue
+        # Strip inline Vietnamese prose wrapping a variable assignment like 'Với students = [...] , một bạn...'
+        m_inline_assign = re.search(
+            r"([a-zA-Z_][a-zA-Z0-9_]*\s*=\s*[\[\(\{].+[\]\)\}])",
+            stripped,
+        )
+        if not in_code and m_inline_assign and not code_start_re.match(ln):
+            code_lines.append(m_inline_assign.group(1))
+            continue
+
+        if code_start_re.match(ln) or (in_code and (ln.startswith((" ", "\t")) or stripped.startswith(("print(", "result.", "s.", "a.", "b.")))):
+            # Stop if line is clearly Vietnamese prose question
+            if re.search(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", stripped) and not re.search(r'["\']', stripped):
+                if in_code:
+                    in_code = False
+                continue
+            in_code = True
+            code_lines.append(ln)
+        else:
+            in_code = False
+
+    snippet = "\n".join(code_lines).strip()
+    if not snippet or len(snippet) < 8:
+        return None
+    # Only run if it looks like real Python computation (assignment/def/print/sorted/sort)
+    if not any(tok in snippet for tok in ("print(", "sorted(", ".sort(", "def ", "while ", "for ")):
+        return None
+    # Auto-print last assigned variable if no explicit print() exists (e.g. 'step1 = ...; step2 = ...')
+    if "print(" not in snippet:
+        last_line = [l.strip() for l in snippet.splitlines() if l.strip()][-1]
+        m_var = re.match(r"^([a-zA-Z_][a-zA-Z0-9_]*)\s*=", last_line)
+        if m_var:
+            snippet += f"\nprint({m_var.group(1)})"
+    return snippet
+
+
+def _is_safe_python_ast(code: str) -> bool:
+    """Rejects imports, dunder access, file/network/OS calls before sandbox execution."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            return False
+        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            return False
+        if isinstance(node, ast.Name) and node.id.startswith("__"):
+            return False
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in _SAFE_AST_BLOCKED_CALLS:
+                return False
+    return True
+
+
+def _safe_eval_python_question(question: str) -> Optional[Dict[str, str]]:
+    """Executes an extracted pure-Python quiz snippet in an isolated subprocess (2s timeout, no I/O)."""
+    snippet = _extract_python_code_from_question(question)
+    if not snippet or not _is_safe_python_ast(snippet):
+        return None
+
+    harness = (
+        "import builtins, sys\n"
+        "try:\n"
+        "    sys.stdout.reconfigure(encoding='utf-8')\n"
+        "except Exception:\n"
+        "    pass\n"
+        "SAFE = {k: getattr(builtins, k) for k in ("
+        "'abs','all','any','bool','dict','enumerate','Exception','False','filter','float',"
+        "'IndexError','int','isinstance','KeyError','len','list','map','max','min','None',"
+        "'print','range','reversed','round','set','sorted','str','sum','True','tuple','type','TypeError','ValueError','zip'"
+        ") if hasattr(builtins, k)}\n"
+        f"code = {snippet!r}\n"
+        "env = {'__builtins__': SAFE}\n"
+        "try:\n"
+        "    exec(compile(code, '<quiz>', 'exec'), env, env)\n"
+        "except Exception as exc:\n"
+        "    print(f'__ERR__:{type(exc).__name__}:{exc}')\n"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", harness],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2.0,
+        )
+        out = (proc.stdout or "").strip()
+        if not out:
+            return None
+        if out.startswith("__ERR__:"):
+            return {"stdout": "", "error": out.replace("__ERR__:", "", 1).strip(), "snippet": snippet}
+        return {"stdout": out[:400], "error": "", "snippet": snippet}
+    except Exception:
+        return None
+
+
+def _match_sandbox_output_to_option(
+    sandbox_res: Dict[str, str],
+    options: List[str],
+    valid_letters: List[str],
+    wrong_letters: set[str],
+) -> Optional[str]:
+    """Returns the unique MCQ letter A..D if sandbox stdout/error matches exactly one valid option."""
+    stdout = (sandbox_res.get("stdout") or "").strip()
+    err = (sandbox_res.get("error") or "").strip()
+
+    def _norm(s: str) -> str:
+        return re.sub(r"\s+", " ", s.replace('"', "'")).strip().lower()
+
+    matched: List[str] = []
+    for i, opt in enumerate(options[: len(valid_letters)]):
+        lt = valid_letters[i]
+        if lt in wrong_letters:
+            continue
+        opt_body = re.sub(r"^[A-Da-d][\.\)\:\-\s]+", "", opt.strip()).strip()
+        n_opt = _norm(opt_body)
+        if stdout:
+            n_out = _norm(stdout)
+            if n_opt == n_out or n_out == n_opt.strip("`"):
+                matched.append(lt)
+        elif err:
+            err_type = err.split(":", 1)[0].lower()
+            if err_type and err_type in n_opt and any(k in n_opt for k in ("lỗi", "error", "báo lỗi")):
+                matched.append(lt)
+    return matched[0] if len(matched) == 1 else None
+
+
 class LMSQuestionSolver:
     """
     Hybrid Cloud + Local (`qwen2.5:7b`) LMS Question Solver with Quality Audit Loop,
@@ -851,6 +1014,24 @@ class LMSQuestionSolver:
         wrong_letters = _resolve_wrong_mcq_letters(options, wrong_history)
         remaining_letters = [lt for lt in valid_letters if lt not in wrong_letters]
 
+        # Deterministic Python Sandbox Verification for coding MCQs (100% exact output in <50ms)
+        sandbox_res = _safe_eval_python_question(question)
+        sandbox_note = ""
+        if sandbox_res:
+            exact_lt = _match_sandbox_output_to_option(sandbox_res, options, valid_letters, wrong_letters)
+            if exact_lt is not None:
+                val_str = sandbox_res.get("stdout") or sandbox_res.get("error") or ""
+                logger.info("LMSQuestionSolver: Python sandbox matched exact MCQ choice '%s' (output=%s).", exact_lt, val_str[:80])
+                return {
+                    "choice": exact_lt,
+                    "confidence": "high",
+                    "reason": f"Chạy kiểm chứng trực tiếp bằng Python sandbox cho kết quả chính xác: {val_str}",
+                    "used_web_search": False,
+                    "quality_rounds": 1,
+                }
+            val_str = sandbox_res.get("stdout") or f"Raised {sandbox_res.get('error')}"
+            sandbox_note = f"KẾT QUẢ CHẠY THỬ PYTHON SANDBOX (100% CHÍNH XÁC — BẮT BUỘC DỰA VÀO ĐÂY):\n{val_str}"
+
         grounded_ctx = self.researcher.build_grounded_context(reading_context, question, max_chars=5400)
         formatted_opts = "\n".join(
             f"{valid_letters[i]}. {re.sub(r'^[A-Da-d][\\.\\)\\:\\-]\\s*', '', opt.strip())}"
@@ -876,6 +1057,8 @@ class LMSQuestionSolver:
             ]
             if grounded_ctx:
                 prompt_parts.append(f"TÀI LIỆU BÀI ĐỌC:\n{grounded_ctx}")
+            if sandbox_note:
+                prompt_parts.append(sandbox_note)
             if wrong_letters:
                 prompt_parts.append(f"CÁC ĐÁP ÁN ĐÃ SAI (TUYỆT ĐỐI KHÔNG CHỌN LẠI): {', '.join(sorted(wrong_letters))}")
             if web_notes:

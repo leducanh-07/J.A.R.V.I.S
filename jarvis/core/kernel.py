@@ -92,29 +92,66 @@ def _try_fast_path_dispatch(clean_input: str) -> Optional[Tuple[str, Dict[str, A
     if any(w in low for w in ["summarize", "summary", "explain", "why ", "compare", "how much", "and also", "then "]):
         return None
 
-    # -1. Rikkei LMS E-Learning 0-VRAM Fast-Path (never wait on Ollama GPU load when URL or course+session is explicit)
+    # -1. Unified Universal AXTree LMS 0-VRAM Fast-Path (Rikkei LMS, PTTC1 Moodle, any LMS URL, or Active Chrome Tab Resume)
     m_rikkei_url = re.search(r"(https?://lms-student\.rikkei\.edu\.vn/\S+)", raw_clean, re.IGNORECASE)
     if m_rikkei_url:
-        lesson_url = m_rikkei_url.group(1).rstrip(".,);'\"")
+        target_url = m_rikkei_url.group(1).rstrip(".,);'\"")
         speed = "1x" if re.search(r"\b1x\b", low) else ("1.5x" if re.search(r"\b1\.5x\b", low) else "2x")
-        max_lessons = 6
+        max_items = 6
         if re.search(r"\b(?:1\s*bài|bài\s+này|this\s+lesson|only\s+this)\b", low):
-            max_lessons = 1
-        else:
-            m_cnt = re.search(r"\b(\d{1,2})\s*(?:bài|lessons?)\b", low)
-            if m_cnt:
-                max_lessons = max(1, min(12, int(m_cnt.group(1))))
-        args: Dict[str, Any] = {
-            "lesson_url": lesson_url,
-            "max_lessons": max_lessons,
+            max_items = 1
+        return "run_universal_lms", {
+            "url": target_url,
+            "goal": raw_clean,
+            "max_items": max_items,
             "playback_speed": speed,
-            "include_mindmap": ("mindmap" in low),
             "allow_auto_submit": True,
+            "skip_assignments": True,
         }
-        m_sess = re.search(r"\b(?:buổi|session)\s*(\d{1,2})\b", low)
-        if m_sess:
-            args["session_number"] = int(m_sess.group(1))
-        return "run_rikkei_elearning", args
+
+    m_pttc_url = re.search(r"(https?://lms\.pttc1\.edu\.vn/\S+)", raw_clean, re.IGNORECASE)
+    if m_pttc_url:
+        target_url = m_pttc_url.group(1).rstrip(".,);'\"")
+        speed = "1x" if re.search(r"\b1x\b", low) else ("1.5x" if re.search(r"\b1\.5x\b", low) else "2x")
+        return "run_universal_lms", {
+            "url": target_url,
+            "goal": raw_clean,
+            "max_items": 15,
+            "playback_speed": speed,
+            "allow_auto_submit": True,
+            "skip_assignments": ("nộp bài tập" not in low and "mod_assign" not in low),
+        }
+
+    m_any_lms_url = re.search(r"(https?://\S+)", raw_clean, re.IGNORECASE)
+    if m_any_lms_url and any(v in low for v in ("học bài", "tự học", "làm quiz", "làm trắc nghiệm", "e-learning", "elearning", "lms")):
+        target_url = m_any_lms_url.group(1).rstrip(".,);'\"")
+        speed = "1x" if re.search(r"\b1x\b", low) else ("1.5x" if re.search(r"\b1\.5x\b", low) else "2x")
+        return "run_universal_lms", {
+            "url": target_url,
+            "goal": raw_clean,
+            "max_items": 8,
+            "playback_speed": speed,
+            "allow_auto_submit": True,
+            "skip_assignments": True,
+        }
+
+    # Active Chrome Tab Resume Fast-Path (prevents 7B LLM from hallucinating fake URLs like rikkeiacademy.com!)
+    if any(
+        p in low for p in (
+            "học tiếp", "tiếp tục học", "học xong bài", "làm tiếp quiz", "làm tiếp bài",
+            "xem cho xong", "lesson 1", "lesson 2", "lesson 3", "lesson 4", "quiz đã làm xong đâu",
+            "chưa 100%", "tiếp tục lms", "continue learning",
+        )
+    ) and not any(w in low for w in ("giải thích", "explain", "tại sao", "why ")):
+        speed = "1x" if re.search(r"\b1x\b", low) else ("1.5x" if re.search(r"\b1\.5x\b", low) else "2x")
+        return "run_universal_lms", {
+            "url": "ACTIVE_CHROME_TAB",
+            "goal": raw_clean,
+            "max_items": 6,
+            "playback_speed": speed,
+            "allow_auto_submit": True,
+            "skip_assignments": True,
+        }
 
     if any(k in low for k in ("rikkei", "e-learning", "elearning")) and any(
         v in low for v in ("học", "làm", "hoàn thành", "chạy", "study", "complete", "run")
@@ -898,13 +935,8 @@ class AgentKernel:
                     channel=channel,
                     is_trivial=effective_trivial,
                 )
-                if not effective_trivial and should_extract_facts(raw_input, reply_text, intent_label=intent_label):
-                    memory_manager.extract_and_store_facts_sync(
-                        raw_input,
-                        reply_text,
-                        model_name=FACT_EXTRACTION_MODEL,
-                        intent_label=intent_label,
-                    )
+                # Background auto-fact guessing is disabled by user policy:
+                # user_memories is written ONLY on explicit store_memory requests.
 
             asyncio.get_running_loop().run_in_executor(None, _bg_save)
         except Exception as e:

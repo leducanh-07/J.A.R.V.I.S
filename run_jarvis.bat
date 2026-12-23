@@ -26,10 +26,11 @@ if not exist "venv\Scripts\python.exe" (
 :: 3. Don sach moi tien trinh chay ngam cu tranh xung dot
 venv\Scripts\python.exe jarvis_ctl.py stop >nul 2>&1
 
-:: 4. Khoi chay J.A.R.V.I.S. 2.0
-echo [*] All systems operational. Launching J.A.R.V.I.S. 2.0...
+:: 4. Khoi chay J.A.R.V.I.S. 3.x (Chat-First Terminal + Telegram, tam tat Voice de test)
+::    De bat lai giong noi sau nay, chi can bo co `--no-voice` o dong ben duoi.
+echo [*] All systems operational. Launching J.A.R.V.I.S. 3.x (Chat Mode - Voice OFF)...
 echo.
-venv\Scripts\python.exe main.py
+venv\Scripts\python.exe main.py --with-cli --no-voice
 
 echo.
 echo J.A.R.V.I.S. has been shut down.

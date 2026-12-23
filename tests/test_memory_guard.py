@@ -301,17 +301,16 @@ async def test_kernel_persist_marks_error_timeout_garbled_trivial_and_uses_qwen(
         assert by_input["uh um okay yeah [unintelligible]"]["is_trivial"] == 1, "Garbled STT turn must be marked is_trivial=True"
         assert by_input["My preferred Python testing framework is pytest on Windows"]["is_trivial"] == 0, "Clean CHAT turn must remain is_trivial=False"
 
-        # Verify ONLY the clean personal fact turn invoked extraction, and used qwen2.5:7b
-        assert len(extract_calls) == 1, f"Expected 1 extraction call, got {extract_calls}"
-        assert extract_calls[0][2] == "qwen2.5:7b"
-        assert "pytest" in extract_calls[0][0]
+        # Verify background auto-memory guessing is COMPLETELY DISABLED in _persist_turn_async
+        # (user_memories is written ONLY on explicit user commands via store_memory)
+        assert len(extract_calls) == 0, f"Expected 0 background auto-extraction calls, got {extract_calls}"
 
         # Sanity check direct helper functions too
         assert is_garbled_stt("uh um okay") is True
         assert is_error_or_garbled_turn("hello world friend today", "Traceback: error occurred") is True
         assert is_trivial_turn("Tell me something", None, assistant_reply="Language inference timed out.") is True
 
-    print("[PASS] Kernel error/timeout/garbled is_trivial=True marking and qwen2.5:7b routing verified.")
+    print("[PASS] Kernel error/timeout/garbled is_trivial=True marking and explicit-only memory persistence verified.")
 
 
 def test_list_and_delete_memories_sqlite_and_mock_postgres():

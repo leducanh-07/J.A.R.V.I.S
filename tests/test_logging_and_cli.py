@@ -51,6 +51,8 @@ class LoggingAndCliTests(unittest.TestCase):
         got = cli_gw._clean_terminal_text('Working\n[Tool: run] {"x": 1} 2026-12-22 12:34:56\nTraceback (most recent call last):\nsecret')
         self.assertEqual(got, 'Working')
         self.assertEqual(cli_gw._clean_terminal_text('first\nsecond', single_line=True), 'first')
+        streamed = "".join(cli_gw._clean_stream_token(t) for t in ["Hello", " sir,", " all", " systems", " ready."])
+        self.assertEqual(streamed, "Hello sir, all systems ready.")
 
     def test_hud_references_absent(self):
         for name in ('main.py', 'jarvis/gateways/cli_gw.py'):

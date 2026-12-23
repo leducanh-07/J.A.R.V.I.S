@@ -70,6 +70,7 @@ class ToolRegistry:
         "execute_autonomous_workflow",
         "run_multitask_dag",
         "run_rikkei_elearning",
+        "run_universal_lms",
     }
     _OS_DEV_TOOLS = {"fs_manage", "shell_execute"}
     _MEDIA_AUDIO_TOOLS = {"play_media", "control_media", "control_volume"}
@@ -105,7 +106,7 @@ class ToolRegistry:
                     "chrome", "browser", "tab", "page", "lms", "mindmap", "xmind", ".pdf", ".docx", ".xlsx",
                     ".csv", "file", "upload", "clipboard", "form", "click", "fill", "draw", "submit", "dag",
                     "vẽ", "trang web", "trình duyệt", "tệp", "nộp", "điền", "[source_file:",
-                    "rikkei", "e-learning", "elearning", "học bài", "bài đọc", "trắc nghiệm", "lesson", "quiz",
+                    "rikkei", "pttc1", "moodle", "e-learning", "elearning", "học bài", "bài đọc", "trắc nghiệm", "lesson", "quiz",
                 )
             )
         )

@@ -60,7 +60,10 @@
 1. **Dynamic Tool Scoping (`num_ctx = 3072`)**: NEVER expose all tools to `ollama.chat` simultaneously. Group schemas in `jarvis/core/tool_registry.py` (`get_ollama_tools`) and drop unrelated tool groups on intent match so each LLM turn receives ≤ 14 schemas.
 2. **Gateway Boundary Sanitization**: Keep full provenance inside internal tool results, and strip unrequested URLs, `**` markdown, errors, and pitch-black screen captures strictly at user-facing boundaries (`sanitize_user_reply`, `clean_text_for_speech`, `capture_desktop_jpeg_if_valid`).
 3. **Whole-Word Matching Only**: Trigger detection (news, intent routing, wake words) MUST use word-boundary regex (`\b...\b`), never naive substring `in` checks (prevents `"today"` matching `"hdtoday"`).
-4. **Filter DOM Container Roles**: When reading UI labels in browser adapters (`cdp_bridge.py`), ignore wrapper/container roles (e.g., `role != "flow-node"`) so parent card text never overrides child button labels.
+4. **Resilient SPA DOM Automation (React/Next.js Safe)**:
+   - Ignore wrapper/container roles (e.g., `role != "flow-node"`) when reading UI labels so parent card text never overrides child button labels.
+   - **Never assume custom `data-*` attributes survive across async LLM calls or waits**: Always re-stamp/re-query DOM elements (with semantic text/role fallback and non-fatal retry) immediately before `.click()` because React/Next.js re-renders wipe injected attributes.
+   - **Wait for SPA Hydration & Realistic Mock Tests**: Always wait for async SPA state hydration after `goto(..., wait_until="domcontentloaded")` before inspecting progress/stages; offline mock tests for SPA runners should simulate attribute wipes/re-renders and async transitions rather than static instant HTML.
 5. **General-Purpose Reversible Primitives**: Build reusable tools backed by snapshots/rollback and Level 3 confirmation instead of hardcoding one-off blocks or one-site hacks.
 6. **Non-Blocking Event Loops & Tab Isolation**: Dispatch Telegram/Voice/LLM turns via background tasks and acquire isolated tabs with `steal_focus=False` when automating Chrome.
 7. **Strict Credential & UAC Integrity**: Never bypass Windows UAC, Named Pipe ACLs, or permission boundaries; handle non-admin execution cleanly.

@@ -58,3 +58,34 @@ class RikkeiELearningSchema(BaseModel):
         if has_course:
             self.course_name = self.course_name.strip()
         return self
+
+
+class UniversalLMSSchema(BaseModel):
+    """Schema for the Universal AXTree Cognitive LMS Agent (Rikkei LMS, PTTC1 Moodle, or any web LMS)."""
+
+    url: str = Field(
+        ...,
+        description="Starting URL on any LMS (course page, lesson page, or Moodle dashboard).",
+    )
+    goal: str = Field(
+        default="Complete all pending lessons and activities cleanly.",
+        description="Plain-language study objective (e.g. 'học hết buổi 19', 'hoàn thành môn Lập trình web').",
+    )
+    max_items: int = Field(
+        default=6,
+        ge=1,
+        le=30,
+        description="Maximum number of lessons/activities to complete in one run.",
+    )
+    playback_speed: Literal["1x", "1.5x", "2x"] = Field(
+        default="2x",
+        description="Preferred playback speed for video stages.",
+    )
+    allow_auto_submit: bool = Field(
+        default=True,
+        description="Whether to auto-submit reading, forum, and quiz activities.",
+    )
+    skip_assignments: bool = Field(
+        default=True,
+        description="Skip major file-upload/homework assignments (mod_assign, BTVN) by default.",
+    )

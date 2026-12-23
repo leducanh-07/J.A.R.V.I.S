@@ -24,6 +24,14 @@ from jarvis.gateways.voice_gw import (
 
 logger = logging.getLogger("jarvis.gateways.cli")
 
+def _clean_stream_token(tok: str) -> str:
+    """Cleans a single streamed LLM token without stripping inter-word leading/trailing spaces."""
+    text = re.sub(r"Traceback \(most recent call last\):.*", "", str(tok), flags=re.S)
+    text = re.sub(r"\[Tool:.*?\]", "", text, flags=re.I | re.S)
+    text = re.sub(r"\b\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?\b|\[\d{2}:\d{2}:\d{2}\]", "", text)
+    return text
+
+
 def _clean_terminal_text(text: str, single_line: bool = False) -> str:
     text = re.sub(r"Traceback \(most recent call last\):.*", "", str(text), flags=re.S)
     text = re.sub(r"\[Tool:.*?\]", "", text, flags=re.I | re.S)
@@ -141,7 +149,7 @@ async def handle_cli_command(
         )
         return {"action": "trace_retried", "trace_id": trace.trace_id, "result": res, "text": res.text_response}
 
-    if low == "/tasks":
+    if low in {"/tasks", "/task"}:
         runs = task_engine.get_active_summary()
         if not runs:
             return {"action": "tasks", "text": "No active autonomous workflows running right now, sir."}
@@ -295,10 +303,13 @@ async def run_cli_gateway(kernel: AgentKernel, stop_event: Optional[asyncio.Even
 
             def _on_token(tok: str):
                 nonlocal header_printed
+                cleaned = _clean_stream_token(tok)
+                if not cleaned:
+                    return
                 if not header_printed:
                     sys.stdout.write("[J.A.R.V.I.S.]: ")
                     header_printed = True
-                sys.stdout.write(_clean_terminal_text(tok))
+                sys.stdout.write(cleaned)
                 sys.stdout.flush()
 
             outcome = await handle_cli_command(

@@ -3,6 +3,7 @@ J.A.R.V.I.S. 2.0 — Production Entrypoint & Unified Orchestrator
 Connects Central Agent Kernel with Telegram Gateway and Voice Gateway.
 """
 import os
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import sys
 import logging
 import asyncio
@@ -86,19 +87,23 @@ async def main(with_cli: bool = False, no_voice: bool = False):
     except Exception as e:
         logger.debug(f"Proactive daemon setup note: {e}")
 
-    # 3b. Spoken Greeting in British Persona
+    # 3b. Greeting in British Persona (speak aloud only when voice is enabled)
     greeting_text = "Good evening, sir. All core systems are online and fully operational. Standing by for your command."
     print(f"\n[J.A.R.V.I.S.]: {greeting_text}\n")
     loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, speak, greeting_text)
+    if not no_voice:
+        await loop.run_in_executor(None, speak, greeting_text)
 
-    # 4. Concurrent execution of Chat-First Gateways, Voice Read-Back & Proactive Watchers
+    # 4. Concurrent execution of Chat-First Gateways, Optional Voice & Proactive Watchers
     from jarvis.core.event_watchers import proactive_daemon
     tasks = [
         asyncio.create_task(telegram_gw.start_polling(stop_event)),
-        asyncio.create_task(start_voice_gateway(kernel, stop_event, on_plan_created=telegram_gw.send_plan_prompt)),
         asyncio.create_task(proactive_daemon.start(stop_event)),
     ]
+    if not no_voice:
+        tasks.append(
+            asyncio.create_task(start_voice_gateway(kernel, stop_event, on_plan_created=telegram_gw.send_plan_prompt))
+        )
     interactive_cli = with_cli or (sys.stdin is not None and sys.stdin.isatty())
     if interactive_cli:
         tasks.append(asyncio.create_task(run_cli_gateway(kernel, stop_event)))
@@ -113,7 +118,8 @@ async def main(with_cli: bool = False, no_voice: bool = False):
             t.cancel()
         farewell = "Powering down systems now, sir. Have a pleasant evening."
         print(f"\n[J.A.R.V.I.S.]: {farewell}")
-        await loop.run_in_executor(None, speak, farewell)
+        if not no_voice:
+            await loop.run_in_executor(None, speak, farewell)
         print("=" * 65)
 
 

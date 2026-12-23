@@ -14,8 +14,9 @@ from typing import Any, Dict, Optional
 import httpx
 
 from jarvis.browser.rikkei_lms_runner import RikkeiLMSRunner
+from jarvis.browser.universal_lms_agent import UniversalLMSAgent
 from jarvis.core.tool_registry import registry
-from jarvis.schemas.lms import RikkeiELearningSchema
+from jarvis.schemas.lms import RikkeiELearningSchema, UniversalLMSSchema
 
 logger = logging.getLogger("jarvis.tools.lms_tools")
 
@@ -85,6 +86,10 @@ async def handle_run_rikkei_elearning(params: RikkeiELearningSchema) -> str:
         except Exception as exc:
             logger.exception(f"Background Rikkei LMS task {task_id} failed: {exc}")
             summary = f"Rikkei LMS [{task_id}] encountered an unexpected error: {exc}"
+        try:
+            print(f"\n[J.A.R.V.I.S.]: {summary}\n[Sir] > ", end="", flush=True)
+        except Exception:
+            pass
         await _send_telegram_summary(summary)
 
     task = asyncio.create_task(_bg_job(), name=f"rikkei_lms_{task_id}")
@@ -95,4 +100,56 @@ async def handle_run_rikkei_elearning(params: RikkeiELearningSchema) -> str:
     return (
         f"Started Rikkei LMS E-Learning task [{task_id}] in the background for {target} "
         f"(max {params.max_lessons} lessons, speed {params.playback_speed}), sir."
+    )
+
+
+@registry.register(name="run_universal_lms", schema_cls=UniversalLMSSchema)
+async def handle_run_universal_lms(params: UniversalLMSSchema) -> str:
+    """
+    Launches the Universal AXTree Cognitive LMS Agent (Rikkei LMS, PTTC1 Moodle, or any web LMS)
+    in a non-blocking background task with live plain-language terminal & Telegram progress.
+    """
+    task_id = f"ulms_{uuid.uuid4().hex[:8]}"
+    agent = UniversalLMSAgent()
+
+    def _on_progress(msg: str) -> None:
+        try:
+            print(f"\n[J.A.R.V.I.S.]: {msg}\n[Sir] > ", end="", flush=True)
+        except Exception:
+            pass
+
+    async def _bg_job() -> None:
+        try:
+            res = await agent.run(params=params, task_id=task_id, on_progress=_on_progress)
+            if res.get("boundary"):
+                summary = (
+                    f"Universal LMS [{task_id}] paused safely at {res['boundary']}. "
+                    f"Please complete verification in Chrome ({res.get('url', '')})."
+                )
+            elif res.get("cancelled"):
+                summary = f"Universal LMS [{task_id}] stopped via kill-switch."
+            elif res.get("ok"):
+                summary = (
+                    f"Universal LMS [{task_id}] ({res.get('platform', 'lms')}) completed "
+                    f"{res.get('items_completed', 0)} item(s) in {res.get('actions_taken', 0)} actions."
+                )
+            else:
+                summary = f"Universal LMS [{task_id}] stopped with error: {res.get('error', 'unknown error')}."
+            logger.info(summary)
+        except Exception as exc:
+            logger.exception(f"Background Universal LMS task {task_id} failed: {exc}")
+            summary = f"Universal LMS [{task_id}] encountered an unexpected error: {exc}"
+        try:
+            print(f"\n[J.A.R.V.I.S.]: {summary}\n[Sir] > ", end="", flush=True)
+        except Exception:
+            pass
+        await _send_telegram_summary(summary)
+
+    task = asyncio.create_task(_bg_job(), name=f"universal_lms_{task_id}")
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+    return (
+        f"Started Universal AXTree LMS Agent [{task_id}] in the background for {params.url} "
+        f"(max {params.max_items} items, speed {params.playback_speed}), sir."
     )

@@ -111,9 +111,9 @@ Hoặc dùng các script tiện ích:
 
 ## 5. Mục lục tài liệu kỹ thuật
 
-- **[AGENTS.md](AGENTS.md)**: Kiến trúc J.A.R.V.I.S. 3.0, ma trận quyền hạn 3 cấp và **7 Guardrails kỹ thuật bắt buộc**.
-- **[ARCHITECTURE.md](ARCHITECTURE.md)**: Kiến trúc luồng dữ liệu, cơ sở dữ liệu PostgreSQL 18 và tiêu chuẩn mã nguồn.
-- **[CONTEXT.md](CONTEXT.md)** · **[PERSONA.md](PERSONA.md)** · **[ROADMAP.md](ROADMAP.md)**: Bối cảnh dự án, phong thái nhân vật và lộ trình phát triển.
+- **[AGENTS.md](AGENTS.md)**: Kiến trúc J.A.R.V.I.S. 3.0, ma trận quyền hạn 3 cấp và **9 Guardrails kỹ thuật bắt buộc**.
+- **`docs/architecture/`**: Kiến trúc luồng dữ liệu (`ARCHITECTURE.md`), bối cảnh (`CONTEXT.md`), nhân vật (`PERSONA.md`) và lộ trình (`ROADMAP.md`, `personal_agent_roadmap.md`).
+- **`docs/agent/`**: Bản đồ mã nguồn cho các AI Agent (`CODEBASE_MAP.md`), sổ tay lỗi cần tránh (`KNOWN_PITFALLS.md`) và quy trình phối hợp nhóm (`ai_team_workflow.md`).
 
 ---
 

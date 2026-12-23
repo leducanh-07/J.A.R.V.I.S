@@ -537,37 +537,49 @@ class RikkeiLMSRunner:
             boundary = await self._check_auth_boundary(page)
             if boundary:
                 return boundary
-            return {"ok": True, "url": page.url}
+            # If user passed a direct /lessons/<id> URL, we are already on the lesson page
+            if "/lessons/" in (page.url or "").lower():
+                return {"ok": True, "url": page.url}
+            # Otherwise user passed a Course Overview URL (/courses/<id>) -> wait for course tree, then select session & first incomplete lesson
+            logger.info(
+                f"Rikkei LMS: URL '{page.url}' is a course overview page (not /lessons/); "
+                f"resolving session={params.session_number} -> first incomplete lesson..."
+            )
+            for _ in range(15):
+                body_c = await page.evaluate("() => document.body?.innerText || ''")
+                if "Buổi " in body_c or "Lesson " in body_c:
+                    break
+                await page.wait_for_timeout(300)
+        else:
+            # Navigate to courses catalog
+            courses_url = f"{self.base_url}/courses"
+            resp = await page.goto(courses_url, wait_until="domcontentloaded", timeout=20000)
+            if resp is not None and resp.status >= 400:
+                await page.goto(self.base_url, wait_until="domcontentloaded", timeout=20000)
 
-        # Navigate to courses catalog
-        courses_url = f"{self.base_url}/courses"
-        resp = await page.goto(courses_url, wait_until="domcontentloaded", timeout=20000)
-        if resp is not None and resp.status >= 400:
-            await page.goto(self.base_url, wait_until="domcontentloaded", timeout=20000)
+            boundary = await self._check_auth_boundary(page)
+            if boundary:
+                return boundary
 
-        boundary = await self._check_auth_boundary(page)
-        if boundary:
-            return boundary
+            # Match course_name
+            course_target = params.course_name or ""
+            course_loc = page.locator(
+                f"a:has-text('{course_target}'), button:has-text('{course_target}'), "
+                f"[role='button']:has-text('{course_target}'), .course-card:has-text('{course_target}')"
+            ).first
+            if await course_loc.count() == 0:
+                course_loc = page.get_by_text(course_target, exact=False).first
+            if await course_loc.count() == 0:
+                return {"ok": False, "navigation_error": True, "error": f"Course '{course_target}' not found.", "url": page.url}
 
-        # Match course_name
-        course_target = params.course_name or ""
-        course_loc = page.locator(
-            f"a:has-text('{course_target}'), button:has-text('{course_target}'), "
-            f"[role='button']:has-text('{course_target}'), .course-card:has-text('{course_target}')"
-        ).first
-        if await course_loc.count() == 0:
-            course_loc = page.get_by_text(course_target, exact=False).first
-        if await course_loc.count() == 0:
-            return {"ok": False, "navigation_error": True, "error": f"Course '{course_target}' not found.", "url": page.url}
+            await course_loc.click(timeout=8000)
+            await page.wait_for_timeout(300)
 
-        await course_loc.click(timeout=8000)
-        await page.wait_for_timeout(300)
+            boundary = await self._check_auth_boundary(page)
+            if boundary:
+                return boundary
 
-        boundary = await self._check_auth_boundary(page)
-        if boundary:
-            return boundary
-
-        # Open target session if specified
+        # Open/expand target session if specified (scroll into view first)
         if params.session_number is not None:
             sess_label = f"Buổi {params.session_number}"
             sess_loc = page.locator(
@@ -577,26 +589,45 @@ class RikkeiLMSRunner:
             if await sess_loc.count() == 0:
                 sess_loc = page.get_by_text(sess_label, exact=False).first
             if await sess_loc.count() > 0:
+                try:
+                    await sess_loc.scroll_into_view_if_needed(timeout=3000)
+                except Exception:
+                    pass
                 await sess_loc.click(timeout=6000)
-                await page.wait_for_timeout(250)
+                await page.wait_for_timeout(450)
 
         # Pick first incomplete Lesson XX under "Trước buổi học" (excluding Mindmap/Trong buổi học/Sau buổi học)
         include_mindmap = bool(params.include_mindmap)
+        session_num = params.session_number
         lesson_selector_js = r"""
-        (includeMindmap) => {
+        ([includeMindmap, sessionNum]) => {
             const excludedSections = ["trong buổi học", "sau buổi học"];
-            // Prefer container explicitly holding "Trước buổi học"
             let scope = document.body;
-            const sections = Array.from(document.querySelectorAll("section, div, article"));
+            // If sessionNum is specified, narrow scope to the card/section containing "Buổi <N>"
+            if (sessionNum !== null && sessionNum !== undefined) {
+                const sessRe = new RegExp(`buổi\\s*${sessionNum}(?:\\b|:|\\s)`, "i");
+                const containers = Array.from(document.querySelectorAll("section, article, div"))
+                    .filter(el => {
+                        const t = (el.innerText || "");
+                        return sessRe.test(t) && /lesson\s*\d+/i.test(t);
+                    })
+                    .sort((a, b) => (a.innerText || "").length - (b.innerText || "").length);
+                if (containers.length > 0) scope = containers[0];
+            }
+            // Prefer container explicitly holding "Trước buổi học" within scope
+            const sections = Array.from(scope.querySelectorAll("section, div, article"));
             const preSection = sections.find(el => {
                 const ownText = (el.innerText || "").toLowerCase();
                 return ownText.includes("trước buổi học")
-                    && !excludedSections.some(ex => ownText.includes(ex));
+                    && !excludedSections.some(ex => ownText.includes(ex))
+                    && /lesson\s*\d+/i.test(ownText);
             });
             if (preSection) scope = preSection;
 
             const candidates = Array.from(scope.querySelectorAll("a, button, [role='button']"));
             for (const el of candidates) {
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) continue;
                 const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
                 const low = txt.toLowerCase();
                 if (!txt) continue;
@@ -612,17 +643,20 @@ class RikkeiLMSRunner:
             return { found: false, text: "" };
         }
         """
-        picked = await page.evaluate(lesson_selector_js, include_mindmap)
+        picked = await page.evaluate(lesson_selector_js, [include_mindmap, session_num])
         if not picked.get("found"):
             return {
                 "ok": False,
                 "navigation_error": True,
-                "error": "No eligible incomplete lesson found under 'Trước buổi học'.",
+                "error": f"No eligible incomplete lesson found under 'Trước buổi học' (session={session_num}).",
                 "url": page.url,
             }
 
         await page.locator("[data-jarvis-start-lesson='1']").first.click(timeout=8000)
-        await page.wait_for_timeout(350)
+        for _ in range(15):
+            await page.wait_for_timeout(300)
+            if "/lessons/" in (page.url or "").lower():
+                break
 
         boundary = await self._check_auth_boundary(page)
         if boundary:
@@ -770,9 +804,18 @@ class RikkeiLMSRunner:
             logger.warning("Rikkei LMS Stage 1 [Video]: YouTube iframe did not appear within 15s.")
 
         if await yt_iframe_loc.count() == 0:
-            # Never hang silently for 20 minutes if there is no YouTube iframe on the page
+            # Never hang or fail on Video if the Next.js SPA actually hydrated into Reading, Quiz, or Completed!
             if self._get_reading_frame(page) is not None or await page.locator("[contenteditable='true']").count() > 0:
                 logger.info("Rikkei LMS Stage 1 [Video]: switched to Reading content; advancing to Stage 2.")
+                return {"ok": True, "video_retries": 0, "popups_answered": 0, "skipped": True}
+            body_post = await page.evaluate("() => (document.body?.innerText || '')")
+            if (
+                "Số lượt còn lại" in body_post
+                or "Cần đạt tối thiểu 100%" in body_post
+                or "Trắc nghiệm:" in body_post
+                or "Đã đạt — làm lại để ôn tập" in body_post
+            ):
+                logger.info("Rikkei LMS Stage 1 [Video]: page is on Stage 3 (Trắc nghiệm); skipping Video stage.")
                 return {"ok": True, "video_retries": 0, "popups_answered": 0, "skipped": True}
             can_adv_now, adv_btn_now = await self._is_button_enabled(page, "Hoàn thành chặng")
             if can_adv_now:
@@ -862,14 +905,42 @@ class RikkeiLMSRunner:
                         choice_idx = 0
 
                     chosen_text = options[choice_idx]
-                    opt_loc = page.locator(f"[data-jarvis-popup-opt='{choice_idx}']").first
-                    await opt_loc.click(timeout=4000)
-                    await page.wait_for_timeout(120)
+
+                    # Re-stamp data-jarvis-popup-opt right before clicking (React may have re-rendered during the async LLM call!)
+                    fresh_popup = await page.evaluate(_EXTRACT_VIDEO_POPUP_JS)
+                    if not fresh_popup.get("visible"):
+                        popups_answered += 1
+                        break
+                    fresh_opts = fresh_popup.get("options") or []
+                    fresh_idx = next(
+                        (i for i, o in enumerate(fresh_opts) if o.strip() == chosen_text.strip()),
+                        choice_idx if choice_idx < len(fresh_opts) else 0,
+                    )
+                    clicked_opt = False
+                    try:
+                        opt_loc = page.locator(f"[data-jarvis-popup-opt='{fresh_idx}']").first
+                        if await opt_loc.count() > 0 and await opt_loc.is_visible():
+                            await opt_loc.click(timeout=4000)
+                            clicked_opt = True
+                    except Exception as e:
+                        logger.debug(f"Popup opt attribute click fallback: {e}")
+                    if not clicked_opt:
+                        try:
+                            by_text = page.get_by_role("button", name=chosen_text).first
+                            if await by_text.count() > 0 and await by_text.is_visible():
+                                await by_text.click(timeout=4000)
+                                clicked_opt = True
+                        except Exception as e:
+                            logger.warning(f"Popup option click retry notice: {e}")
+                    if not clicked_opt:
+                        await page.wait_for_timeout(300)
+                        continue
+                    await page.wait_for_timeout(150)
 
                     submit_btn = page.locator("button:has-text('Nộp đáp án')").first
                     if await submit_btn.count() > 0 and await submit_btn.is_enabled():
                         await submit_btn.click(timeout=4000)
-                    await page.wait_for_timeout(250)
+                    await page.wait_for_timeout(300)
 
                     after_popup = await page.evaluate(_EXTRACT_VIDEO_POPUP_JS)
                     if not after_popup.get("visible"):
@@ -884,6 +955,21 @@ class RikkeiLMSRunner:
                 # Re-check immediately after popup resolution without full poll sleep
                 await asyncio.sleep(0.15)
                 continue
+
+            # Auto-resume YouTube video if paused with no pop-up open (e.g. after 2x speed change or focus switch)
+            if await yt_iframe_loc.count() > 0:
+                try:
+                    resume_play = yt_frame.locator(
+                        "button[aria-label='Play video'], button[aria-label='Play'], button:has-text('Play video')"
+                    ).first
+                    if await resume_play.count() > 0 and await resume_play.is_visible():
+                        aria = (await resume_play.get_attribute("aria-label") or "").lower()
+                        if "replay" not in aria:
+                            await resume_play.click(timeout=2500)
+                            logger.info("Rikkei LMS Stage 1 [Video]: detected paused YouTube player without popup; clicked Play to resume.")
+                            await page.wait_for_timeout(400)
+                except Exception:
+                    pass
 
             # Check stall for 2x -> 1x fallback
             try:
@@ -933,7 +1019,13 @@ class RikkeiLMSRunner:
                     const eds = Array.from(document.querySelectorAll('[contenteditable="true"]'));
                     const editorVisible = eds.some(e => isVis(e));
 
-                    const isQuizVisible = body.includes("Số lượt còn lại") || body.includes("Cần đạt tối thiểu 100%");
+                    const isQuizVisible = (
+                        body.includes("Số lượt còn lại")
+                        || body.includes("Cần đạt tối thiểu 100%")
+                        || body.includes("Trắc nghiệm:")
+                        || body.includes("Đã đạt — làm lại để ôn tập")
+                    );
+                    const isReadingTextVisible = body.includes("CÂU HỎI KIỂM TRA BÀI ĐỌC") || body.includes("Mục lục bài đọc");
 
                     const allBtns = Array.from(document.querySelectorAll("button, [role='button']"));
                     const findEnabledBtn = (substr) => allBtns.some(b => {
@@ -955,7 +1047,7 @@ class RikkeiLMSRunner:
 
                     let activeStage = "unknown";
                     if (isQuizVisible) activeStage = "quiz";
-                    else if (readingIframeVisible || editorVisible) activeStage = "reading";
+                    else if (readingIframeVisible || editorVisible || isReadingTextVisible) activeStage = "reading";
                     else if (ytVisible) activeStage = "video";
 
                     return {
@@ -981,6 +1073,40 @@ class RikkeiLMSRunner:
             "advance_stage_enabled": False,
             "reading_questions": [],
         }
+
+    async def _wait_for_lesson_hydrated(self, page: Any, run: TaskRun, timeout_sec: float = 12.0) -> Dict[str, Any]:
+        """Waits for Rikkei's React/Next.js SPA to hydrate progress_pct and active stage after navigation."""
+        max_polls = max(1, int(timeout_sec / 0.35))
+        last_state: Dict[str, Any] = {
+            "progress_pct": None,
+            "active_stage": "unknown",
+            "modal_next_visible": False,
+            "complete_lesson_enabled": False,
+            "advance_stage_enabled": False,
+            "reading_questions": [],
+        }
+        for _ in range(max_polls):
+            if await self._wait_if_paused_or_cancelled(run):
+                return {"cancelled": True}
+            boundary = await self._check_auth_boundary(page)
+            if boundary:
+                return {"boundary_result": boundary}
+            st = await self.inspect_lesson_state(page)
+            last_state = st
+            hydrated = (
+                st.get("progress_pct") is not None
+                or st.get("active_stage") in ("video", "reading", "quiz")
+                or st.get("modal_next_visible")
+                or st.get("complete_lesson_enabled")
+            )
+            if hydrated:
+                # If progress hydrated before stage content mounted, give React 0.45s to mount active tab content
+                if st.get("active_stage") == "unknown" and not st.get("modal_next_visible") and not st.get("complete_lesson_enabled"):
+                    await page.wait_for_timeout(450)
+                    st = await self.inspect_lesson_state(page)
+                return st
+            await page.wait_for_timeout(350)
+        return last_state
 
     def _get_reading_frame(self, page: Any) -> Optional[Any]:
         """Returns the same-origin /api/reading-html iframe when Rikkei LMS embeds reading content in an iframe."""
@@ -1787,8 +1913,11 @@ class RikkeiLMSRunner:
                         choice = "A"
                     selected_choices[q_idx] = choice
 
-                    # Click option by letter attribute or index fallback
+                    # Re-stamp attributes if React's countdown timer re-rendered the DOM during the async LLM call
                     letter_loc = page.locator(f"[data-jarvis-quiz-letter='{choice}']").first
+                    if await letter_loc.count() == 0:
+                        await page.evaluate(_EXTRACT_QUIZ_CURRENT_JS)
+                        letter_loc = page.locator(f"[data-jarvis-quiz-letter='{choice}']").first
                     if await letter_loc.count() > 0 and await letter_loc.is_visible():
                         await letter_loc.click(timeout=4000)
                     else:
@@ -2055,8 +2184,15 @@ class RikkeiLMSRunner:
                 except Exception:
                     lesson_title = f"Lesson {lesson_idx + 1}"
 
-                # Inspect live lesson progress & stage state so interrupted runs resume cleanly
-                lstate = await self.inspect_lesson_state(page)
+                # Wait for Next.js/React SPA to hydrate progress_pct & active stage before deciding which stages to skip
+                lstate = await self._wait_for_lesson_hydrated(page, run, timeout_sec=12.0)
+                if lstate.get("cancelled"):
+                    run.status = "cancelled"
+                    result.update({"ok": False, "cancelled": True, "url": page.url})
+                    return result
+                if lstate.get("boundary_result"):
+                    result.update(lstate["boundary_result"])
+                    return result
                 prog_pct = lstate.get("progress_pct")
                 active_stage = lstate.get("active_stage", "unknown")
                 logger.info(
